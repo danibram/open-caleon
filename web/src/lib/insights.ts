@@ -1,4 +1,4 @@
-import type { HistoryResponse } from '../api/types.ts'
+import type { Readings } from './thermal.ts'
 import type { Room, Snapshot } from '../context/AppContext.tsx'
 import { modeOf } from './rooms.ts'
 import { nextChange, type NextChange } from './schedule.ts'
@@ -8,7 +8,7 @@ export type HomeInsights = {
   trend?: number
 }
 
-export function insights(hist: HistoryResponse | null, S: Snapshot | null): HomeInsights {
+export function insights(hist: Readings | null, S: Snapshot | null): HomeInsights {
   const out: HomeInsights = {}
   if (!hist || !S) return out
   const rooms = S.rooms.filter((r) => r.type !== 'outdoor')
@@ -36,7 +36,7 @@ export function insights(hist: HistoryResponse | null, S: Snapshot | null): Home
   const now = Date.now() / 1000
   const a = avgAt(now - 7200)
   const b = avgAt(now - 300)
-  const first = Math.min(...rooms.map((r) => (hist[String(r.id)] || [[now]])[0]![0]!))
+  const first = Math.min(...rooms.map((r) => hist[String(r.id)]?.[0]?.[0] ?? now))
   if (a !== null && b !== null && now - first > 3000) {
     out.trend = (b - a) / Math.min(2, (now - Math.max(first, now - 7200)) / 3600)
   }

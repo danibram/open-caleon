@@ -809,6 +809,7 @@ mod tests {
             }))
         });
         let app = Arc::new(App {
+            queue: Default::default(),
             device: Device::new("test".into(), Arc::new(NoThermostat)),
             store: Store::open(&dir.join("history.sqlite")).unwrap(),
             weather,

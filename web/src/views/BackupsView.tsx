@@ -7,6 +7,14 @@ import { errorMessage, es, shortErr } from '../lib/format.ts'
 import { roomTitle } from '../lib/rooms.ts'
 import { segments } from '../lib/schedule.ts'
 
+const fields = {
+  names: 'Nombres',
+  heating: 'Calefacción',
+  cooling: 'Refrigeración',
+  temperatures: 'Temperaturas por modo',
+} as const
+const keys = Object.keys(fields) as (keyof typeof fields)[]
+
 type BackupEntry = {
   name: string
   created: number
@@ -63,6 +71,12 @@ export function BackupsView() {
     retry: false,
   })
   const list = backups.isError ? [] : (backups.data ?? null)
+  const [options, setOptions] = useState({
+    names: true,
+    heating: true,
+    cooling: true,
+    temperatures: false,
+  })
   const [open, setOpen] = useState<string | null>(null)
   const [busy, setBusy] = useState<string | null>(null)
   const [result, setResult] = useState<Record<string, ReactNode>>({})
@@ -71,6 +85,13 @@ export function BackupsView() {
     bar: null,
   })
   const tickRef = useRef<ReturnType<typeof setInterval> | null>(null)
+
+  useEffect(
+    () => () => {
+      if (tickRef.current) clearInterval(tickRef.current)
+    },
+    [],
+  )
 
   const progressTick = useCallback(() => {
     const tick = setInterval(async () => {
@@ -181,21 +202,24 @@ export function BackupsView() {
     const tick = progressTick()
     const key = name === 'upload.json' ? 'upload' : name
     try {
-      const body: { apply: boolean; backup?: unknown } = { apply: false }
-      if (backup) body.backup = backup
+      const body = { ...options, apply: false, backup }
       const r = await api<RestoreResult>(`/api/backups/${encodeURIComponent(name)}/restore`, {
         body,
       })
       setResult((prev) => ({ ...prev, [key]: diffHtml(r) }))
       if (apply) {
-        setBusy(null)
         if (!r.changes.length) {
-          toast('No hay nombres ni horarios que restaurar')
+          toast('No hay cambios en las opciones seleccionadas')
           return
         }
         const ok = await ask({
           title: '¿Restaurar esta copia?',
-          text: `Se escribirán ${r.changes.length} cambios de nombres y horarios en el termostato.`,
+          text: `Se aplicarán ${r.changes.length} cambios. ${keys
+            .filter((k) => options[k])
+            .map((k) => fields[k])
+            .join(
+              ' · ',
+            )}. ${options.temperatures ? 'El equipo cambiará de modo para ajustar las temperaturas.' : ''}`,
           input: false,
           ok: 'Restaurar',
         })
@@ -203,7 +227,7 @@ export function BackupsView() {
         setBusy(name)
         const applied = await api<RestoreResult>(
           `/api/backups/${encodeURIComponent(name)}/restore`,
-          { body: { ...body, apply: true } },
+          { body: { ...body, apply: true, expected: r.changes }, any: true },
         )
         setResult((prev) => ({ ...prev, [key]: diffHtml(applied, 'Restaurado') }))
         rereadSoon()
@@ -211,20 +235,25 @@ export function BackupsView() {
       }
     } catch (e) {
       const msg = errorMessage(e)
+      if (apply) rereadSoon()
       const lost = /sin respuesta|no respond/i.test(msg)
       setResult((prev) => ({
         ...prev,
         [key]: (
           <div className="bk-result err">
             <div className="bk-res-title">
-              {lost
-                ? 'El termostato dejó de responder mientras lo leíamos'
-                : 'No se pudo comparar'}
+              {apply
+                ? 'Restauración sin completar'
+                : lost
+                  ? 'El termostato dejó de responder mientras lo leíamos'
+                  : 'No se pudo comparar'}
             </div>
             <div className="muted small">
-              {lost
-                ? 'Suele pasar si alguien usa el termostato o la app a la vez. Prueba de nuevo en un momento.'
-                : shortErr(msg)}
+              {apply
+                ? msg
+                : lost
+                  ? 'Suele pasar si alguien usa el termostato o la app a la vez. Prueba de nuevo en un momento.'
+                  : shortErr(msg)}
             </div>
             {name !== 'upload.json' ? (
               <button
@@ -316,13 +345,25 @@ export function BackupsView() {
           </div>
         </div>
       ) : null}
+      <fieldset className="card restore-fields" disabled={!!busy}>
+        <legend>Qué comparar y restaurar</legend>
+        {keys.map((k) => (
+          <label key={k}>
+            <input
+              type="checkbox"
+              checked={options[k]}
+              onChange={(e) => {
+                setOptions({ ...options, [k]: e.target.checked })
+                setResult({})
+              }}
+            />
+            {fields[k]}
+          </label>
+        ))}
+      </fieldset>
       <div className="bk-list stagger">
         {(list || []).map((b, k) => (
-          <div
-            key={b.name}
-            className={`bk ${open === b.name ? 'open' : ''}`}
-            style={{ '--k': k }}
-          >
+          <div key={b.name} className={`bk ${open === b.name ? 'open' : ''}`} style={{ '--k': k }}>
             <button
               type="button"
               className="bk-row"
@@ -337,8 +378,7 @@ export function BackupsView() {
                   {dayLabel(b.created)}, {clock(b.created)}
                 </b>
                 <span className="muted small">
-                  {b.reason === 'manual' ? 'Manual' : 'Automática'} · {Math.round(b.size / 1024)}{' '}
-                  KB
+                  {b.reason === 'manual' ? 'Manual' : 'Automática'} · {Math.round(b.size / 1024)} KB
                 </span>
               </span>
               <Icon name="chevron" className="chev" />
@@ -360,7 +400,7 @@ export function BackupsView() {
                   <button
                     type="button"
                     className="btn"
-                    disabled={!!busy}
+                    disabled={!!busy || S.read_only || !keys.some((k) => options[k])}
                     onClick={() => compare({ name: b.name, apply: true })}
                   >
                     Restaurar…
@@ -396,18 +436,18 @@ export function BackupsView() {
                 {busy === b.name ? (
                   <div className="bk-progress">
                     <span
-            ref={(el) => {
-              progressRef.current.step = el
-            }}
-          >
+                      ref={(el) => {
+                        progressRef.current.step = el
+                      }}
+                    >
                       Leyendo la configuración del equipo para compararla…
                     </span>
                     <div className="bar determinate">
                       <i
-              ref={(el) => {
-                progressRef.current.bar = el
-              }}
-            />
+                        ref={(el) => {
+                          progressRef.current.bar = el
+                        }}
+                      />
                     </div>
                   </div>
                 ) : null}
@@ -440,9 +480,8 @@ export function BackupsView() {
         {result.upload}
       </div>
       <p className="muted small" style={{ marginTop: 18 }}>
-        Restaurar devuelve los nombres de las habitaciones y sus horarios. Los ajustes del menú
-        Experto solo se comparan, porque el equipo no deja escribirlos de golpe. Se cambian uno a uno
-        desde Experto.
+        Solo se restauran los cambios seleccionados. Los ajustes del menú Experto solo se comparan,
+        porque el equipo no deja escribirlos de golpe. Se cambian uno a uno desde Experto.
       </p>
     </>
   )

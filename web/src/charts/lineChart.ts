@@ -1,3 +1,4 @@
+import { mergeIntervals } from '../lib/intervals.ts'
 import type { MetricPoint, MetricsResponse } from '../api/types.ts'
 import { esc } from '../lib/esc.ts'
 import { isPresent } from '../lib/guards.ts'
@@ -82,6 +83,18 @@ export function unsync(svg: SVGSVGElement): void {
 /** Series the user switched off in a legend stay off across redraws, per chart. */
 export const hiddenSeries: Record<string, Set<string>> = {}
 
+export function bounds(series: Pick<ChartSeries, 'points'>[]) {
+  let min = Infinity, max = -Infinity
+  for (const line of series) {
+    for (const [,value] of line.points) {
+      if (value === null) continue
+      min = Math.min(min, value)
+      max = Math.max(max, value)
+    }
+  }
+  return [min, max] as const
+}
+
 export function lineChart({
   svg,
   legend: legendEl,
@@ -116,7 +129,7 @@ export function lineChart({
   const narrow = W < 520
   const P = { l: 48, r: 12, t: lanes ? 4 : 12, b: axis ? 24 : 6 }
   const visible = series.filter((s) => !s.hidden)
-  const vals = visible.flatMap((s) => s.points.map((p) => p[1])).filter(isPresent)
+  const [minimum, maximum] = bounds(visible)
   // the legend buttons toggle series; they stay even with every series off, so they can come back
   const renderLegend = (note: string) => {
     const shown = series.filter((s) => !s.noLegend)
@@ -147,7 +160,7 @@ export function lineChart({
     renderLegend('<span class="chart-note">Todas ocultas. Pulsa una para mostrarla.</span>')
     return
   }
-  if (!series.length || (!vals.length && !lanes)) {
+  if (!series.length || (minimum === Infinity && !lanes)) {
     svg.innerHTML = ''
     svg.style.height = 'auto'
     legendEl.innerHTML =
@@ -170,11 +183,11 @@ export function lineChart({
     lo = 0
     hi = visible.length || 1
   } else if (yUnit === '%') {
-    lo = Math.floor(Math.min(...vals) - 0.5)
-    hi = Math.ceil(Math.max(...vals) + 0.5)
+    lo = Math.floor(minimum - 0.5)
+    hi = Math.ceil(maximum + 0.5)
   } else {
-    lo = Math.min(...vals)
-    hi = Math.max(...vals)
+    lo = minimum
+    hi = maximum
     const pad = Math.max(0.4, (hi - lo) * 0.15)
     lo = Math.floor((lo - pad) * 2) / 2
     hi = Math.ceil((hi + pad) * 2) / 2
@@ -243,7 +256,7 @@ export function lineChart({
         const next = s.points[i + 1]
         const on = v !== null && v >= 0.5
         if (on && start === null) start = ts
-        if (start !== null && (!on || !next || next[0] - ts > gap)) {
+        if (start !== null && (!on || !next || next[0] - ts > 300)) {
           const end = on ? ts + 60 : ts
           if (end <= t0) {
             start = null
@@ -263,7 +276,7 @@ export function lineChart({
       last: number | null = null,
       hd = '',
       hlast: number | null = null
-    const heating = s.heat ? heatTimeline(s.heat, gap * 4) : null
+    const heating = s.heat ? heatTimeline(s.heat, 300) : null
     for (const [ts, v] of s.points) {
       if (v === null || v === undefined) {
         last = null
@@ -316,7 +329,7 @@ export function lineChart({
   }
   // the value the line shows at t: the last step for step lines, the interpolation for the others
   const valueAt = (s: ChartSeries, t: number): number | null => {
-    const maxGap = s.gapSeconds ?? gap
+    const maxGap = s.gapSeconds ?? (lanes ? 300 : gap)
     let prev: MetricPoint | null = null,
       next: MetricPoint | null = null
     for (const p of s.points) {
@@ -438,7 +451,7 @@ export function lineChart({
           `<div class="rd-head">${inside ? fmtT(t) : 'Ahora'}</div>` +
           rows
             .map(({ s, v, target }) => {
-              const heating = s.heat?.some((h) => (valueAt({ ...s, step: true, points: h }, t) ?? 0) >= 0.5)
+              const heating = s.heat?.some((h) => (valueAt({ ...s, step: true, points: h, gapSeconds: 300 }, t) ?? 0) >= 0.5)
               return `<div class="rd-row"><i style="--c:${s.color}"></i><span>${esc(s.short ?? s.name)}${heating ? `<span class="rd-heat" title="Calentando">${iconHtml('flame')}</span>` : ''}</span><b>${fmtV(v)}</b><em${target === null ? ' title="Sin objetivo guardado en este momento"' : ''}>${target === null ? '/ —' : `/ ${fmtV(target).replace(' °C', '')}`}</em></div>`
             })
             .join('')
@@ -494,20 +507,16 @@ function heatTimeline(series: MetricPoint[][], maxAge: number): (ts: number) => 
 
 /** Time ranges in which any of `keys` was on, from /api/metrics. */
 export function onIntervals(metrics: MetricsResponse, keys: string[]): [number, number][] {
-  const pts = keys
-    .flatMap((k) => (metrics[k] || []).map((p): [number, boolean] => [p[0], p[1] !== null && p[1] >= 0.5]))
-    .sort((a, b) => a[0] - b[0])
-  const out: [number, number][] = []
-  let start: number | null = null
-  for (const [ts, on] of pts) {
-    if (on && start === null) start = ts
-    if (!on && start !== null) {
-      out.push([start, ts])
-      start = null
+  const spans: [number, number][] = []
+  for (const key of keys) {
+    const points=metrics[key] ?? []
+    for (const [i,[start,v]] of points.entries()) {
+      if (v === null || v < 0.5) continue
+      const next = points[i+1]?.[0]
+      spans.push([start, next && next-start<=300 ? next : start+60])
     }
   }
-  if (start !== null) out.push([start, Date.now() / 1000])
-  return out
+  return mergeIntervals(spans)
 }
 
 /** 5-sample median, then a 0,15° dead band, so the sensor's 0,1° flicker never draws as steps. */

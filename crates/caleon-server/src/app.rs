@@ -14,7 +14,15 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, RwLock};
 use ts_rs::TS;
 
+mod backups;
+mod commands;
+mod menu;
+mod restore;
+pub use commands::valid_target;
+pub use restore::RestoreOptions;
+
 pub struct App {
+    pub queue: Arc<tokio::sync::Mutex<()>>,
     pub device: Device,
     pub store: Store,
     pub weather: crate::weather::runtime::WeatherRuntime,
@@ -239,6 +247,9 @@ impl App {
         }
         if let Some(room) = snap.rooms.iter_mut().find(|x| x.id == id) {
             room.name = st.name.clone();
+            if room.state.as_ref().is_some_and(|s| s.season != st.season) {
+                room.week = None;
+            }
             room.state = Some(st);
         }
         let zones = snap.zones.clone();
@@ -321,7 +332,13 @@ impl App {
             (
                 snap.rooms
                     .iter()
-                    .map(|r| (r.id, r.week.clone()))
+                    .map(|r| {
+                        (
+                            r.id,
+                            r.state.as_ref().map(|s| s.season.clone()),
+                            r.week.clone(),
+                        )
+                    })
                     .collect::<Vec<_>>(),
                 snap.weeks_at,
             )
@@ -329,16 +346,17 @@ impl App {
         let reread = ts - weeks_at.unwrap_or(0) > 600;
         for room in rooms.iter_mut() {
             let Some(state) = &room.state else { continue };
-            room.week = if reread {
+            let cached = prev_weeks
+                .iter()
+                .find(|(id, season, _)| *id == room.id && season.as_ref() == Some(&state.season))
+                .and_then(|(_, _, w)| w.clone());
+            room.week = if reread || cached.is_none() {
                 let t = if state.season == "cooling" { 1 } else { 0 };
                 d.room_timer(room.id, t, None)
                     .ok()
                     .map(|v| device::decode_week(&v, &device::ROOM_MODES))
             } else {
-                prev_weeks
-                    .iter()
-                    .find(|(id, _)| *id == room.id)
-                    .and_then(|(_, w)| w.clone())
+                cached
             };
         }
         let mut snap = self.snapshot.write().unwrap();
@@ -366,7 +384,7 @@ impl App {
             snap.status_probe_at = Some(ts);
         }
         snap.status_pages = pages.len();
-        if record {
+        if record && self.weather.history_enabled {
             let samples: Vec<RoomSample> = rooms
                 .iter()
                 .map(|r| RoomSample {
@@ -377,12 +395,20 @@ impl App {
                     mode: r.state.as_ref().map(|s| s.mode.clone()).unwrap_or_default(),
                 })
                 .collect();
-            self.store.add_rooms(ts, &samples)?;
+            let activity = rooms
+                .iter()
+                .map(|r| {
+                    let season = r.state.as_ref().map(|s| s.season.as_str());
+                    let on =
+                        (!r.outputs.is_empty()).then(|| r.outputs.iter().any(|o| o["on"] == true));
+                    (on, season)
+                })
+                .collect::<Vec<_>>();
             let numeric: Vec<(String, f64)> = metrics
                 .iter()
                 .filter_map(|m| m.value.map(|v| (m.key.clone(), v)))
                 .collect();
-            self.store.add_metrics(ts, &numeric)?;
+            self.store.record(ts, &samples, &activity, &numeric)?;
         }
         snap.features = features;
         snap.rooms = rooms;
@@ -414,459 +440,15 @@ impl App {
             snap.system = Some(state);
         } else if let Some(r) = snap.rooms.iter_mut().find(|r| r.id == id) {
             r.name = state.name.clone();
+            let changed = r.state.as_ref().is_some_and(|s| s.season != state.season);
             r.state = Some(state);
-        }
-    }
-
-    /// Changes the setpoint of one or more modes without leaving the room in another mode: the
-    /// room visits each mode, moves that mode's setpoint in half-degree steps and returns to the
-    /// mode it had. With `read_all` it also visits the modes not in `targets`, to learn their
-    /// setpoints. Blocking. Returns the setpoints seen.
-    pub fn set_mode_temps(
-        &self,
-        id: u16,
-        targets: &[(String, f64)],
-        read_all: bool,
-    ) -> Result<Map<String, Value>> {
-        if id == SYSTEM_ROOM {
-            bail!("las temperaturas de los modos se cambian habitación por habitación");
-        }
-        let cur = self.device.room_state(id, &RoomChange::default())?;
-        if !cur.vacation.is_empty() {
-            bail!("la habitación está en vacaciones; termínalas antes");
-        }
-        let orig = match cur.mode.split(' ').next().unwrap_or("") {
-            "" => "regular".to_string(),
-            m => m.to_string(),
-        };
-        let mut modes: Vec<(String, Option<f64>)> =
-            targets.iter().map(|(m, t)| (m.clone(), Some(*t))).collect();
-        if read_all {
-            for m in ["regular", "eco", "turbo"] {
-                if !modes.iter().any(|(k, _)| k == m) {
-                    modes.push((m.to_string(), None));
-                }
+            if changed {
+                r.week = None;
+                snap.weeks_at = None;
             }
         }
-        let mut seen = Map::new();
-        let result = (|| -> Result<()> {
-            for (mode, target) in &modes {
-                let mut st = self.device.room_state(
-                    id,
-                    &RoomChange {
-                        mode: Some(mode.clone()),
-                        ..Default::default()
-                    },
-                )?;
-                let mut now = parse_number(&st.tset)
-                    .ok_or_else(|| anyhow!("el modo {mode} no devuelve consigna"))?;
-                if let Some(target) = target {
-                    // one relative step at a time, reading the answer back: a lost packet cannot overshoot
-                    for _ in 0..60 {
-                        let n = ((target - now) * 2.0).round() as i32;
-                        if n == 0 {
-                            break;
-                        }
-                        st = self.device.room_state(
-                            id,
-                            &RoomChange {
-                                tdelta: Some(n.signum() as i8),
-                                ..Default::default()
-                            },
-                        )?;
-                        now = parse_number(&st.tset)
-                            .ok_or_else(|| anyhow!("respuesta sin consigna"))?;
-                    }
-                }
-                seen.insert(mode.clone(), json!(now));
-                self.store.set_mode_temp(id, mode, now);
-            }
-            Ok(())
-        })();
-        // back to the mode the room had, whatever happened in between
-        match self.device.room_state(
-            id,
-            &RoomChange {
-                mode: Some(orig.clone()),
-                ..Default::default()
-            },
-        ) {
-            Ok(st) => self.apply_room_state(id, st),
-            Err(e) => tracing::warn!("room {id}: could not return to {orig}: {e}"),
-        }
-        result?;
-        Ok(seen)
-    }
-
-    // ---- crawler
-
-    /// Walks the device menu read-only. It only enters "goto:" entries of string lists and dynamic
-    /// lists that open sub-menus, never presses yes/no, +/- or selections, and skips entries
-    /// such as factory reset or firmware update. Blocking.
-    pub fn crawl_menu(&self) -> Result<Value> {
-        if self.crawling.swap(true, Ordering::SeqCst) {
-            bail!("ya hay un recorrido del menú en curso");
-        }
-        let result = (|| {
-            let ext = self.extended();
-            self.crawl_done.store(0, Ordering::SeqCst);
-            let expected = self
-                .list_backups()
-                .ok()
-                .and_then(|l| l.first().and_then(|b| b["name"].as_str().map(String::from)))
-                .and_then(|n| self.read_backup(&n).ok())
-                .map(|b| count_nodes(&b["menu"]))
-                .unwrap_or(0);
-            self.crawl_expected.store(expected, Ordering::SeqCst);
-            let root = self.retry(|| self.device.menu_action(ext, "", ""))?;
-            let mut count = 0;
-            let tree = self.crawl_node(ext, &root, vec![], 0, &mut count);
-            let _ = self
-                .device
-                .menu_action(ext, root["id"].as_str().unwrap_or(""), "exit");
-            tree
-        })();
-        self.crawling.store(false, Ordering::SeqCst);
-        let tree = result?;
-        let zones = zone_map(&tree);
-        let sensors = sensor_map(&tree);
-        let mut snap = self.snapshot.write().unwrap();
-        if !zones.is_empty() {
-            snap.zones = zones;
-        }
-        if !sensors.is_empty() {
-            snap.sensors = sensors;
-        }
-        drop(snap);
-        Ok(tree)
-    }
-
-    /// Retries a device call a few times, because the device occasionally drops a UDP answer.
-    fn retry<T>(&self, mut f: impl FnMut() -> Result<T>) -> Result<T> {
-        let mut last = None;
-        for attempt in 0..4 {
-            match f() {
-                Ok(v) => return Ok(v),
-                Err(e) => {
-                    tracing::debug!("crawl retry {attempt}: {e}");
-                    last = Some(e);
-                    std::thread::sleep(std::time::Duration::from_millis(400 * (attempt + 1)));
-                }
-            }
-        }
-        Err(last.unwrap())
-    }
-
-    fn crawl_node(
-        &self,
-        ext: bool,
-        menu: &Value,
-        path: Vec<String>,
-        depth: usize,
-        count: &mut usize,
-    ) -> Result<Value> {
-        *count += 1;
-        self.crawl_done.fetch_add(1, Ordering::SeqCst);
-        let id = menu["id"].as_str().unwrap_or("").to_string();
-        let kind = menu["type"].as_str().unwrap_or("").to_string();
-        let title = menu["title"].as_str().unwrap_or("").to_string();
-        let detail = self
-            .device
-            .menu_detail(ext, &kind, &id)
-            .unwrap_or_else(|e| json!({"error": e.to_string()}));
-        let mut children = Vec::new();
-        // dynamic lists that only hold "goto:" entries are sub-menus (e.g. Gestión de dispositivos)
-        let is_submenu_list = kind == "string list"
-            || (kind.starts_with("dynamic list")
-                && path.last().map(String::as_str) == Some("Habitaciones")
-                && detail["menu"].as_array().is_some_and(|a| {
-                    !a.is_empty()
-                        && a.iter().all(|i| {
-                            i["action"]
-                                .as_str()
-                                .is_none_or(|x| x.is_empty() || x.starts_with("goto:"))
-                        })
-                }));
-        if is_submenu_list && depth < 8 && *count < 500 {
-            for item in detail["menu"].as_array().cloned().unwrap_or_default() {
-                let action = item["action"].as_str().unwrap_or("");
-                let item_title = item["title"].as_str().unwrap_or("").to_string();
-                if !action.starts_with("goto:")
-                    || item_title.is_empty()
-                    || unsafe_title(&item_title)
-                {
-                    continue;
-                }
-                // opening a screen is absolute (goto:N), so a lost answer can be retried from the parent
-                let child = match self.retry(|| {
-                    let r = self.device.menu_action(ext, &id, action);
-                    if r.is_err() {
-                        let _ = self.renavigate(ext, &path);
-                    }
-                    r
-                }) {
-                    Ok(c) => c,
-                    Err(e) => {
-                        tracing::warn!("crawl: cannot open {item_title}: {e}");
-                        self.retry(|| self.renavigate(ext, &path))?;
-                        continue;
-                    }
-                };
-                let mut p = path.clone();
-                p.push(item_title);
-                children.push(self.crawl_node(ext, &child, p, depth + 1, count)?);
-                let back = child["back"].as_str().unwrap_or("");
-                let child_id = child["id"].as_str().unwrap_or("");
-                let landed = if !back.is_empty() && back != "exit" {
-                    self.device.menu_action(ext, child_id, back)
-                } else {
-                    self.device.menu_action(ext, "", "")
-                };
-                if landed.as_ref().ok().and_then(|l| l["id"].as_str()) != Some(id.as_str()) {
-                    // lost answer or unexpected screen, so get back on track through the root
-                    tracing::warn!(
-                        "crawl: back from {child_id} did not land on {id}, re-navigating"
-                    );
-                    self.retry(|| self.renavigate(ext, &path))?;
-                }
-            }
-        }
-        Ok(
-            json!({"id": id, "title": title, "type": kind, "path": path, "menu": menu, "detail": detail, "children": children}),
-        )
-    }
-
-    /// Opens the menu at `path` (list of titles) starting from the root. Only follows "goto:"
-    /// entries, so it never changes a setting.
-    pub fn renavigate(&self, ext: bool, path: &[String]) -> Result<Value> {
-        let mut cur = self.device.menu_action(ext, "", "")?;
-        for title in path {
-            let id = cur["id"].as_str().unwrap_or("").to_string();
-            let kind = cur["type"].as_str().unwrap_or("string list").to_string();
-            let list = self.device.menu_detail(ext, &kind, &id)?;
-            let action = list["menu"]
-                .as_array()
-                .and_then(|a| a.iter().find(|i| i["title"].as_str() == Some(title)))
-                .and_then(|i| i["action"].as_str())
-                .ok_or_else(|| anyhow!("menu entry {title} not found"))?
-                .to_string();
-            // only open screens, because a title can also name a selection or a toggle, which would write
-            if !action.starts_with("goto:") {
-                bail!("menu entry {title} is not a screen");
-            }
-            cur = self.device.menu_action(ext, &id, &action)?;
-        }
-        Ok(cur)
-    }
-
-    // ---- backups
-
-    pub fn backups_dir(&self) -> PathBuf {
-        self.data_dir.join("backups")
-    }
-
-    /// Full configuration snapshot: rooms, weekly timers and every menu screen. Blocking.
-    /// With `only_if_changed`, nothing is written when the configuration matches the newest
-    /// backup (returns None), so daily backups don't pile up identical files.
-    pub fn create_backup(&self, reason: &str, only_if_changed: bool) -> Result<Option<String>> {
-        self.refresh(false)?;
-        let snap = self.snapshot.read().unwrap().clone();
-        let mut rooms = Vec::new();
-        for r in &snap.rooms {
-            let mut timers = Map::new();
-            for (t, name) in [(0u8, "heating"), (1, "cooling")] {
-                match self.device.room_timer(r.id, t, None) {
-                    Ok(v) => {
-                        timers.insert(
-                            name.into(),
-                            json!(device::decode_week(&v, &device::ROOM_MODES)),
-                        );
-                    }
-                    Err(e) => tracing::warn!("backup: timer {name} of room {}: {e}", r.id),
-                }
-            }
-            let mode_temps = self.store.mode_temps()[r.id.to_string()].clone();
-            rooms.push(json!({"id": r.id, "name": r.name, "type": r.kind, "state": r.state, "timers": timers, "mode_temps": mode_temps}));
-        }
-        let hws = if self.has("dhw_timer") {
-            self.device
-                .room_timer(SYSTEM_ROOM, 2, None)
-                .ok()
-                .map(|v| device::decode_week(&v, &device::HWS_MODES))
-        } else {
-            None
-        };
-        let menu = self.crawl_menu()?;
-        let created = now();
-        let backup = json!({
-            "format": "caleon-backup/1",
-            "created": created,
-            "reason": reason,
-            "device": snap.device,
-            "firmware": snap.firmware,
-            "features": snap.features,
-            "rooms": rooms,
-            "system": snap.system,
-            "hws_timer": hws,
-            "zones": self.snapshot.read().unwrap().zones,
-            "sensors": self.snapshot.read().unwrap().sensors,
-            "menu": menu,
-        });
-        if only_if_changed {
-            let newest = self
-                .list_backups()?
-                .first()
-                .and_then(|b| b["name"].as_str().map(String::from));
-            if let Some(prev) = newest.and_then(|n| self.read_backup(&n).ok()) {
-                if config_fingerprint(&prev) == config_fingerprint(&backup) {
-                    tracing::info!("backup skipped ({reason}): no changes since the last one");
-                    return Ok(None);
-                }
-            }
-        }
-        std::fs::create_dir_all(self.backups_dir())?;
-        let name = format!("caleon-{}.json", timestamp_name(created));
-        std::fs::write(
-            self.backups_dir().join(&name),
-            serde_json::to_vec_pretty(&backup)?,
-        )?;
-        tracing::info!("backup {name} written ({reason})");
-        Ok(Some(name))
-    }
-
-    pub fn list_backups(&self) -> Result<Vec<Value>> {
-        let mut out = Vec::new();
-        if let Ok(entries) = std::fs::read_dir(self.backups_dir()) {
-            for e in entries.flatten() {
-                let name = e.file_name().to_string_lossy().to_string();
-                if !name.ends_with(".json") {
-                    continue;
-                }
-                let meta = e.metadata()?;
-                let head: Value = std::fs::read(e.path())
-                    .ok()
-                    .and_then(|b| serde_json::from_slice(&b).ok())
-                    .unwrap_or(Value::Null);
-                out.push(json!({
-                    "name": name, "size": meta.len(), "created": head["created"], "reason": head["reason"],
-                    "rooms": head["rooms"].as_array().map(|r| r.len()), "firmware": head["firmware"],
-                }));
-            }
-        }
-        out.sort_by(|a, b| b["created"].as_i64().cmp(&a["created"].as_i64()));
-        Ok(out)
-    }
-
-    pub fn read_backup(&self, name: &str) -> Result<Value> {
-        if name.contains('/') || name.contains("..") || !name.ends_with(".json") {
-            bail!("invalid backup name");
-        }
-        Ok(serde_json::from_slice(&std::fs::read(
-            self.backups_dir().join(name),
-        )?)?)
-    }
-
-    /// Deletes old automatic backups, keeping the newest `keep`.
-    pub fn prune_backups(&self, keep: usize) {
-        if let Ok(list) = self.list_backups() {
-            for b in list
-                .iter()
-                .filter(|b| b["reason"] == "automática")
-                .skip(keep)
-            {
-                if let Some(n) = b["name"].as_str() {
-                    let _ = std::fs::remove_file(self.backups_dir().join(n));
-                }
-            }
-        }
-    }
-
-    /// Compares a backup with the device. Restores room names and weekly timers when `apply`;
-    /// menu values are only compared (they can only be changed step by step with +/-).
-    pub fn restore(&self, backup: &Value, apply: bool, names: bool, timers: bool) -> Result<Value> {
-        let mut changes = Vec::new();
-        let current = self.snapshot.read().unwrap().clone();
-        for r in backup["rooms"].as_array().cloned().unwrap_or_default() {
-            let id = r["id"].as_u64().ok_or_else(|| anyhow!("room without id"))? as u16;
-            let Some(cur) = current.rooms.iter().find(|c| c.id == id) else {
-                changes.push(json!({"what": format!("Habitación {id}"), "note": "ya no existe en el equipo"}));
-                continue;
-            };
-            let name = r["name"].as_str().unwrap_or("");
-            if names && !name.is_empty() && name != cur.name {
-                changes.push(json!({"what": format!("Nombre de {}", cur.name), "from": cur.name, "to": name}));
-                if apply {
-                    let st = self.device.room_state(
-                        id,
-                        &RoomChange {
-                            name: Some(name.into()),
-                            ..Default::default()
-                        },
-                    )?;
-                    self.apply_room_state(id, st);
-                }
-            }
-            if let Some(saved) = r["mode_temps"].as_object() {
-                let current = self.store.mode_temps();
-                let mut targets = Vec::new();
-                for mode in ["regular", "eco", "turbo"] {
-                    let (Some(want), now) = (
-                        saved.get(mode).and_then(Value::as_f64),
-                        current[id.to_string()][mode].as_f64(),
-                    ) else {
-                        continue;
-                    };
-                    if now != Some(want) {
-                        changes.push(json!({"what": format!("Temperatura de {} en {}", MODE_NAMES.iter().find(|(k, _)| *k == mode).map(|(_, n)| *n).unwrap_or(mode), cur.name), "from": now.map(|v| format!("{v:.1} °C")).unwrap_or_else(|| "sin dato".into()), "to": format!("{want:.1} °C")}));
-                        targets.push((mode.to_string(), want));
-                    }
-                }
-                if apply && timers && !targets.is_empty() {
-                    self.set_mode_temps(id, &targets, false)?;
-                }
-            }
-            if !timers {
-                continue;
-            }
-            for (t, kind) in [(0u8, "heating"), (1, "cooling")] {
-                let Some(week) = r["timers"][kind].as_array() else {
-                    continue;
-                };
-                let now_week =
-                    device::decode_week(&self.device.room_timer(id, t, None)?, &device::ROOM_MODES);
-                for (day, slots) in week.iter().enumerate() {
-                    let slots: Vec<String> = serde_json::from_value(slots.clone())?;
-                    if now_week.get(day) != Some(&slots) {
-                        changes.push(json!({"what": format!("Programa {} de {}, {}", if t == 0 { "calefacción" } else { "refrigeración" }, cur.name, DAYS[day]), "from": now_week.get(day), "to": slots}));
-                        if apply {
-                            let bf = device::bitfield(&slots, &device::ROOM_MODES)?;
-                            self.device.room_timer(id, t, Some((day as u8, bf)))?;
-                        }
-                    }
-                }
-            }
-        }
-        // menu values: compare by path against a fresh crawl
-        let mut menu_diffs = Vec::new();
-        if !backup["menu"].is_null() {
-            let now_menu = self.crawl_menu()?;
-            let mut a = Vec::new();
-            let mut b = Vec::new();
-            flatten_values(&backup["menu"], &mut a);
-            flatten_values(&now_menu, &mut b);
-            for (path, val) in &a {
-                if let Some((_, cur)) = b.iter().find(|(p, _)| p == path) {
-                    if cur != val {
-                        menu_diffs.push(json!({"path": path, "backup": val, "current": cur}));
-                    }
-                }
-            }
-        }
-        Ok(json!({"applied": apply, "changes": changes, "menu_differences": menu_diffs}))
     }
 }
-
-const MODE_NAMES: [(&str, &str); 3] = [("regular", "Normal"), ("eco", "Eco"), ("turbo", "Confort")];
 
 pub const DAYS: [&str; 7] = [
     "lunes",

@@ -9,6 +9,10 @@ use std::sync::Mutex;
 
 mod weather;
 
+const SETPOINT: &str = "INSERT INTO mode_setpoints(room,mode,tset,ts) VALUES (?1,?2,?3,?4)
+    ON CONFLICT(room,mode) DO UPDATE SET tset=excluded.tset,ts=excluded.ts
+    WHERE excluded.ts>=mode_setpoints.ts";
+
 pub struct Store {
     db: Mutex<Connection>,
     /// Last setpoint seen per (room, mode). Kept in memory because /api/state asks for it on every
@@ -31,7 +35,7 @@ pub struct RoomSample {
 
 impl Store {
     pub fn open(path: &Path) -> Result<Store> {
-        let db = Connection::open(path)?;
+        let mut db = Connection::open(path)?;
         db.execute_batch(
             "PRAGMA journal_mode=WAL;
              CREATE TABLE IF NOT EXISTS samples (
@@ -48,26 +52,27 @@ impl Store {
                PRIMARY KEY (room, mode));",
         )?;
         weather::initialize(&db)?;
+        let tx = db.transaction()?;
+        let migrated: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('samples') WHERE name='heating')",
+            [],
+            |row| row.get(0),
+        )?;
+        if !migrated {
+            tx.execute_batch(
+                "ALTER TABLE samples ADD COLUMN heating INTEGER;
+                 ALTER TABLE samples ADD COLUMN season TEXT;
+                 INSERT INTO mode_setpoints(room,mode,tset,ts)
+                 SELECT room, substr(mode,1,instr(mode || ' ',' ')-1) AS base,tset,MAX(ts)
+                 FROM samples WHERE tset IS NOT NULL AND mode NOT IN ('','off')
+                 GROUP BY room,base
+                 ON CONFLICT(room,mode) DO UPDATE SET tset=excluded.tset,ts=excluded.ts
+                 WHERE excluded.ts>mode_setpoints.ts;",
+            )?;
+        }
+        tx.commit()?;
         let mut temps = BTreeMap::new();
         {
-            let mut stmt = db.prepare(
-                "SELECT room, mode, tset FROM samples s WHERE tset IS NOT NULL AND mode NOT IN ('', 'off')
-                 AND ts = (SELECT MAX(ts) FROM samples t WHERE t.room = s.room AND t.mode = s.mode AND t.tset IS NOT NULL)",
-            )?;
-            let rows = stmt.query_map([], |r| {
-                Ok((
-                    r.get::<_, i64>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, f64>(2)?,
-                ))
-            })?;
-            for row in rows {
-                let (room, mode, tset) = row?;
-                temps.insert((room as u16, base_mode(&mode).to_string()), tset);
-            }
-        }
-        {
-            // setpoints read on purpose (App::set_mode_temps) win over what the samples suggest
             let mut stmt = db.prepare("SELECT room, mode, tset FROM mode_setpoints")?;
             let rows = stmt.query_map([], |r| {
                 Ok((
@@ -88,29 +93,30 @@ impl Store {
     }
 
     pub fn add_rooms(&self, ts: i64, rooms: &[RoomSample]) -> Result<()> {
-        let mut db = self.db.lock().unwrap();
-        let tx = db.transaction()?;
-        for r in rooms {
-            tx.execute(
-                "INSERT OR REPLACE INTO samples VALUES (?1,?2,?3,?4,?5,?6)",
-                params![ts, r.room, r.temperature, r.humidity, r.tset, r.mode],
-            )?;
-        }
-        tx.commit()?;
-        drop(db);
-        let mut temps = self.mode_temps.lock().unwrap();
-        for r in rooms {
-            let mode = base_mode(&r.mode);
-            if let (Some(t), false) = (r.tset, mode.is_empty() || mode == "off") {
-                temps.insert((r.room, mode.to_string()), t);
-            }
-        }
-        Ok(())
+        self.record(ts, rooms, &[], &[])
     }
 
-    pub fn add_metrics(&self, ts: i64, metrics: &[(String, f64)]) -> Result<()> {
+    pub(crate) fn record(
+        &self,
+        ts: i64,
+        rooms: &[RoomSample],
+        activity: &[(Option<bool>, Option<&str>)],
+        metrics: &[(String, f64)],
+    ) -> Result<()> {
         let mut db = self.db.lock().unwrap();
         let tx = db.transaction()?;
+        let mut updates = Vec::new();
+        for (i, r) in rooms.iter().enumerate() {
+            let (heating, season) = activity.get(i).copied().unwrap_or_default();
+            tx.execute("INSERT OR REPLACE INTO samples(ts,room,temperature,humidity,tset,mode,heating,season) VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
+                params![ts,r.room,r.temperature,r.humidity,r.tset,r.mode,heating,season])?;
+            let mode = base_mode(&r.mode);
+            if let Some(t) = r.tset.filter(|_| !matches!(mode, "" | "off")) {
+                if tx.execute(SETPOINT, params![r.room, mode, t, ts])? > 0 {
+                    updates.push(((r.room, mode.to_string()), t));
+                }
+            }
+        }
         for (k, v) in metrics {
             tx.execute(
                 "INSERT OR REPLACE INTO metrics VALUES (?1,?2,?3)",
@@ -118,7 +124,12 @@ impl Store {
             )?;
         }
         tx.commit()?;
+        self.mode_temps.lock().unwrap().extend(updates);
         Ok(())
+    }
+
+    pub fn add_metrics(&self, ts: i64, metrics: &[(String, f64)]) -> Result<()> {
+        self.record(ts, &[], &[], metrics)
     }
 
     /// Something the server did or saw (a change sent, a backup, the device going quiet).
@@ -149,18 +160,15 @@ impl Store {
     }
 
     /// Setpoint of a mode read by visiting it; kept across restarts.
-    pub fn set_mode_temp(&self, room: u16, mode: &str, tset: f64) {
-        self.mode_temps
-            .lock()
-            .unwrap()
-            .insert((room, mode.to_string()), tset);
+    pub fn set_mode_temp(&self, room: u16, mode: &str, tset: f64) -> Result<()> {
         let db = self.db.lock().unwrap();
-        if let Err(e) = db.execute(
-            "INSERT OR REPLACE INTO mode_setpoints VALUES (?1,?2,?3,?4)",
-            params![room, mode, tset, crate::app::now()],
-        ) {
-            tracing::warn!("mode_setpoints: {e}");
+        if db.execute(SETPOINT, params![room, mode, tset, crate::app::now()])? > 0 {
+            self.mode_temps
+                .lock()
+                .unwrap()
+                .insert((room, mode.to_string()), tset);
         }
+        Ok(())
     }
 
     /// Last setpoint seen for each room and mode: {"0": {"regular": 21.5, "turbo": 23.5}}.
@@ -188,11 +196,20 @@ impl Store {
 
     /// {room: [[ts, temperature, humidity, tset, mode], ...]}
     pub fn room_history(&self, since: i64) -> Result<Value> {
+        self.history(since, 1, false)
+    }
+
+    pub fn history(&self, since: i64, bucket: i64, activity: bool) -> Result<Value> {
         let db = self.db.lock().unwrap();
-        let mut stmt =
-            db.prepare("SELECT ts, room, temperature, humidity, tset, mode FROM samples WHERE ts >= ?1 ORDER BY ts")?;
+        let sql = if bucket <= 1 {
+            "SELECT ts,room,temperature,humidity,tset,mode,heating,season FROM samples WHERE ts>=?1 AND ?2<=1 ORDER BY ts"
+        } else {
+            "SELECT MAX(ts),room,AVG(temperature),AVG(humidity),tset,mode,heating,season
+             FROM samples WHERE ts>=?1 GROUP BY room,ts/?2 ORDER BY MAX(ts)"
+        };
+        let mut stmt = db.prepare(sql)?;
         let mut out = Map::new();
-        let rows = stmt.query_map([since], |r| {
+        let rows = stmt.query_map(params![since, bucket], |r| {
             Ok((
                 r.get::<_, i64>(0)?,
                 r.get::<_, i64>(1)?,
@@ -200,20 +217,26 @@ impl Store {
                 r.get::<_, Option<f64>>(3)?,
                 r.get::<_, Option<f64>>(4)?,
                 r.get::<_, Option<String>>(5)?,
+                r.get::<_, Option<bool>>(6)?,
+                r.get::<_, Option<String>>(7)?,
             ))
         })?;
         for row in rows {
-            let (ts, room, t, h, tset, mode) = row?;
+            let (ts, room, t, h, tset, mode, heating, season) = row?;
             out.entry(room.to_string())
                 .or_insert_with(|| json!([]))
                 .as_array_mut()
                 .unwrap()
-                .push(json!([ts, t, h, tset, mode]));
+                .push(if activity {
+                    json!([ts, t, h, tset, mode, heating, season])
+                } else {
+                    json!([ts, t, h, tset, mode])
+                });
         }
         Ok(Value::Object(out))
     }
 
-    /// {key: [[ts, value], ...]}, downsampled to at most ~`points` per key.
+    /// Analog readings use bucket means. Relay transitions keep their original timestamps.
     pub fn metric_history(&self, since: i64, points: i64) -> Result<Value> {
         let db = self.db.lock().unwrap();
         let now = std::time::SystemTime::now()
@@ -221,7 +244,10 @@ impl Store {
             .as_secs() as i64;
         let bucket = ((now - since) / points.max(1)).max(1);
         let mut stmt = db.prepare(
-            "SELECT key, (ts / ?2) * ?2 AS b, AVG(value) FROM metrics WHERE ts >= ?1 GROUP BY key, b ORDER BY key, b",
+            "SELECT key, MAX(ts) AS stamp, AVG(value) FROM metrics
+             WHERE ts >= ?1 AND key NOT LIKE 'Salidas%' GROUP BY key,ts/?2
+             UNION ALL SELECT key, ts, value FROM metrics WHERE ts>=?1 AND key LIKE 'Salidas%'
+             ORDER BY key,stamp",
         )?;
         let mut out = Map::new();
         let rows = stmt.query_map(params![since, bucket], |r| {
@@ -233,11 +259,22 @@ impl Store {
         })?;
         for row in rows {
             let (k, ts, v) = row?;
-            out.entry(k)
+            let relay = k.starts_with("Salidas");
+            let series = out
+                .entry(k)
                 .or_insert_with(|| json!([]))
                 .as_array_mut()
-                .unwrap()
-                .push(json!([ts, v]));
+                .unwrap();
+            let n = series.len();
+            if relay
+                && n >= 2
+                && series[n - 2][1] == v
+                && series[n - 1][1] == v
+                && ts - series[n - 2][0].as_i64().unwrap() <= bucket.min(240)
+            {
+                series.pop();
+            }
+            series.push(json!([ts, v]));
         }
         Ok(Value::Object(out))
     }

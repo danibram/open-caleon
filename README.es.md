@@ -38,7 +38,7 @@ La web tiene lo mismo que la app oficial (°CALEON 7.0.36) y algo más. Está pe
   de cuándo estuvo encendido cada relé. 6 h, 24 h, 7 d y 30 d. Los sensores del propio termostato muestran
   décimas, pero su precisión es de ±1 °C y ±6 % de humedad.
 - Copias: copia de toda la configuración en JSON (manual, o automática cada día solo si algo cambió), descarga,
-  subida, comparación con el equipo y restauración de nombres y horarios.
+  subida, comparación con el equipo y restauración de nombres, horarios y consignas por modo.
 - Avisos: registro de mensajes del equipo, firmware y funciones activas.
 - Ajustes: modo de conexión (directo, con sesión o SDK) e IP del termostato.
 
@@ -207,9 +207,41 @@ Para leer el menú, el servidor lo recorre como lo haría una persona en la pant
 vuelve atrás. Nunca pulsa sí/no, +/− ni selecciones, y no entra en Valores de fábrica, Actualización del sistema
 ni Seleccionar red (lanza un escaneo WiFi). Tarda alrededor de un minuto.
 
-La restauración escribe nombres de habitación y horarios. Los ajustes del menú experto solo se comparan, porque el
+En Copias puedes elegir nombres, calefacción, refrigeración y consignas por modo. Las consignas vienen
+desmarcadas porque el termostato necesita cambiar de modo para ajustarlas. Para leerlas desde una habitación,
+pulsa Leer temperaturas. Entrar en la habitación no cambia el modo.
+
+La web compara la selección antes de pedir confirmación. Si cambia el plan, vuelve a comparar. Si el equipo
+deja de responder, consulta Avisos y compara otra vez antes de reintentar. Los cambios confirmados se conservan.
+Al guardar una semana, la web mantiene los días sin confirmar para que puedas reintentarlos.
+
+Los ajustes del menú experto solo se comparan, porque el
 equipo no permite escribirlos directamente. Se cambian paso a paso con +/− desde Experto, y la comparación te dice
 qué pantallas difieren.
+
+## Análisis y uso sin conexión
+
+Inicio muestra cuánto tiempo calentó la casa en las últimas seis horas y cuánto tiempo hay registrado.
+Si dos habitaciones calientan a la vez, esos minutos cuentan una sola vez.
+
+En Gráficas → Análisis puedes comparar dos días de la última semana y descargar las muestras de las
+últimas 168 horas en CSV. Las fechas del archivo están en UTC. La comparación usa la hora local del navegador.
+El tiempo activo cuenta los intervalos observados con alguna válvula abierta en calefacción. Excluye la
+refrigeración y los huecos de más de cinco minutos. Las muestras anteriores a la actualización conservan
+la temperatura, pero carecen del estado de las válvulas por habitación.
+
+La primera apertura del servidor actualiza SQLite en una transacción. Si quieres poder volver a una versión
+anterior, guarda una copia de `history.sqlite` con el servidor detenido antes de actualizar.
+
+La hora de encendido es una estimación a partir de la temperatura actual y la mediana de la velocidad
+de calentamiento de la última semana. Se necesitan al menos dos tramos de 15 minutos o más con una subida
+de 0,3 °C o más. El cálculo no envía órdenes. Puedes activar un aviso en Inicio si la habitación sigue
+calentando por debajo de la misma consigna durante 30, 60, 120 o 180 minutos. El ajuste se guarda en el navegador.
+
+Para instalar la web y abrirla sin red, usa HTTPS o localhost y ábrela una vez con conexión. El navegador
+guarda la interfaz y una lectura con fecha, nombres, temperatura, humedad y consigna. Si pierde la conexión,
+muestra esa lectura y oculta los controles hasta recibir respuesta. Para borrar la lectura, elimina los datos
+del sitio en el navegador.
 
 ## Home Assistant
 
@@ -313,6 +345,9 @@ cd web && pnpm install && pnpm dev
 la UI sin servidor ni termostato. Responde con los datos capturados en `web/src/mocks`, con las horas
 movidas al momento actual, y rechaza los cambios como un servidor en solo lectura.
 
+En `web/`, ejecuta `pnpm test` para los cálculos. Para probar la web con datos simulados, ejecuta
+`pnpm exec playwright install --only-shell chromium`, `pnpm build` y `pnpm test:e2e`.
+
 Para empaquetar la UI en el binario: `cd web && pnpm build`, luego `cargo build --release`.
 
 `cargo test export_types` escribe los tipos TypeScript de los structs de Rust en `web/src/api/generated/`.
@@ -336,6 +371,7 @@ GitHub con los binarios y notas generadas.
 | POST | `/api/refresh` | fuerza una lectura |
 | POST | `/api/rooms/{id}` | `{"tdelta": 1}`, `{"mode": "eco"}`, `{"name": "Salón"}`, `{"season": "cooling"}`, `{"vacation": "2026-11-01 12:00"}` o `{"vacation": null}` |
 | GET | `/api/rooms/{id}/timer?type=0` | horario semanal (0 calefacción, 1 refrigeración; el id 65535 es ACS) |
+| PUT | `/api/rooms/{id}/timer?type=0` | `days` asocia el índice de cada día a 48 modos. Devuelve `saved`, `week` y `failure`. |
 | PUT | `/api/rooms/{id}/timer/{día}` | `{"slots": [48 modos]}`, día 0 = lunes |
 | POST | `/api/rooms/{id}/timer/{día}/copy` | `{"mask": 31}`, bit 0 = lunes |
 | POST | `/api/menu/action` | `{"id": "cal:1", "action": "goto:18"}`: acción del menú experto, devuelve la nueva pantalla |
@@ -343,13 +379,17 @@ GitHub con los binarios y notas generadas.
 | POST | `/api/menu/set` | fecha, hora, texto o temporizador de una pantalla |
 | POST | `/api/menu/open` | `{"path": ["Ajustes", "Zonas"]}`: abre el menú en esa ruta de títulos (solo sigue entradas que abren pantallas) |
 | GET | `/api/menu/values` | valor de cada pantalla del menú según la última copia |
-| GET | `/api/history?hours=24` | histórico por habitación |
+| GET | `/api/history?hours=24` | histórico por habitación. `points=1200` agrupa las medidas y `activity=true` añade válvula y estación. |
 | GET | `/api/metrics?hours=24` | histórico de todos los valores del estado |
 | GET | `/api/log` | avisos del equipo |
 | GET | `/api/events?limit=300` | lo que ha hecho el servidor, lo más nuevo primero: `{ts, source: web/ha/auto/server, room, text}` |
 | GET/POST | `/api/backups` | listar / crear copia |
 | GET/DELETE | `/api/backups/{nombre}` | descargar / borrar |
 | POST | `/api/backups/{nombre}/restore` | `{"apply": false}` compara; `{"apply": true}` restaura; admite `"backup": {...}` para una copia subida |
+
+Para restaurar, envía `names`, `heating`, `cooling` y `temperatures` como booleanos. Solo `temperatures`
+vale `false` por defecto. En la petición con `apply: true`, incluye en `expected` el array `changes` de la
+comparación para comprobar que sigue vigente.
 
 Los IDs de habitación empiezan en 0. El 65535 es "todas las habitaciones". Después de cada cambio el servidor
 vuelve a leer el equipo unas cuantas veces en segundo plano, para que válvulas y bomba aparezcan en cuanto

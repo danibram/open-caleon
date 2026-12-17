@@ -1,9 +1,9 @@
+import { duration, homeHeating, type Readings } from '../lib/thermal.ts'
+import { HeatingWarnings } from '../charts/Analysis.tsx'
 import { useQuery } from '@tanstack/react-query'
 import { Link } from 'react-router'
-import { api } from '../api/client.ts'
-import type { HistoryResponse } from '../api/types.ts'
 import { RoomChart } from '../charts/RoomChart.tsx'
-import { historySpan } from '../charts/chartData.ts'
+import { readings, historySpan } from '../charts/chartData.ts'
 import { Banner } from '../components/Banner.tsx'
 import { Icon } from '../components/Icon.tsx'
 import { RoomCard } from '../components/RoomCard.tsx'
@@ -14,9 +14,7 @@ import { fmtC, num } from '../lib/format.ts'
 import { insights } from '../lib/insights.ts'
 import { isHeating, modeOf, roomById, roomTitle } from '../lib/rooms.ts'
 
-const history6h = () => api<HistoryResponse>('/api/history?hours=6')
-
-function HomeSummary({ hist }: { hist: HistoryResponse | null }) {
+function HomeSummary({ hist }: { hist: Readings | null }) {
   const { S } = useApp()
   if (!S) return null
 
@@ -26,9 +24,13 @@ function HomeSummary({ hist }: { hist: HistoryResponse | null }) {
   const heating = rooms.filter(isHeating)
   const off = rooms.filter((r) => modeOf(r) === 'off')
   const outdoor = (S.status || []).find((m) => m.label === 'Exterior')
+  const stats = hist && homeHeating(hist)
   const ins = insights(hist, S)
   const fmtClock = (ts: number) =>
-    new Date(ts * 1000).toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit' })
+    new Date(ts * 1000).toLocaleTimeString('es-ES', {
+      hour: '2-digit',
+      minute: '2-digit',
+    })
 
   let line: string
   if (heating.length) {
@@ -55,7 +57,6 @@ function HomeSummary({ hist }: { hist: HistoryResponse | null }) {
         ? ' · estable'
         : ` · ${ins.trend > 0 ? 'sube' : 'baja'}\u00a0${fmtC(Math.abs(ins.trend))}\u00a0°C/h`
 
-
   return (
     <section className="hero">
       <div className="hero-main">
@@ -75,8 +76,14 @@ function HomeSummary({ hist }: { hist: HistoryResponse | null }) {
           {trend}
         </div>
       </div>
-      {outdoor?.value != null ? (
+      {outdoor?.value != null || stats?.measured ? (
         <div className="hero-facts">
+          {stats?.measured ? (
+            <div>
+              <span>{duration(stats.active)}</span>
+              de calefacción · {duration(stats.measured)} con datos en 6 h
+            </div>
+          ) : null}
           {outdoor && outdoor.value != null ? (
             <div>
               <span>{fmtC(outdoor.value)}°</span>
@@ -103,7 +110,9 @@ function AllRoomsCard({ mobileOnly = false }: { mobileOnly?: boolean }) {
       </span>
       <div>
         <div className="room-title">Toda la casa</div>
-        <div className="muted small">Pone todas las habitaciones en ese modo hasta su siguiente cambio de horario</div>
+        <div className="muted small">
+          Pone todas las habitaciones en ese modo hasta su siguiente cambio de horario
+        </div>
       </div>
     </div>
   )
@@ -122,10 +131,7 @@ export function OverviewView() {
   const { S } = useApp()
   // the last good history stays on screen while a refetch fails
   const { data: hist = null } = useQuery({
-    queryKey: ['history', 6],
-    queryFn: history6h,
-    staleTime: 60000,
-    refetchInterval: 60000,
+    ...readings(6),
     retry: false,
   })
 
@@ -146,6 +152,7 @@ export function OverviewView() {
   return (
     <>
       <Banner />
+      <HeatingWarnings state={S} data={hist} />
       <div className="home-top">
         <HomeSummary hist={hist} />
         <AllRoomsCard />

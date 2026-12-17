@@ -1,11 +1,21 @@
+import type { Readings } from '../lib/thermal.ts'
 import type { RefObject } from 'react'
 import { api } from '../api/client.ts'
 import type { HistoryResponse, MetricPoint, MetricsResponse, StateSnapshot } from '../api/types.ts'
 import { modeOf, roomTitle } from '../lib/rooms.ts'
-import { deblip, lineChart, onIntervals, type ChartSeries, type LineChartArgs } from './lineChart.ts'
+import {
+  deblip,
+  lineChart,
+  onIntervals,
+  type ChartSeries,
+  type LineChartArgs,
+} from './lineChart.ts'
 
 /** options passed through to lineChart for a chart stacked with others */
-export type PanelOptions = Pick<LineChartArgs, 'sync' | 'label' | 'showTime' | 'axis' | 'laneNames'> & {
+export type PanelOptions = Pick<
+  LineChartArgs,
+  'sync' | 'label' | 'showTime' | 'axis' | 'laneNames'
+> & {
   readout?: RefObject<HTMLDivElement | null>
   floating?: RefObject<HTMLDivElement | null>
 }
@@ -29,7 +39,32 @@ export function palette(): string[] {
     .map((s) => s.trim())
 }
 
-const chartTokens = new WeakMap<SVGSVGElement, number>()
+export function readings(hours: number) {
+  return {
+    queryKey: ['activity', hours],
+    queryFn: () => api<Readings>(`/api/history?hours=${hours}&activity=true`),
+    staleTime: 55000,
+    refetchInterval: 60000,
+  }
+}
+
+export function metricsQuery(hours: number) {
+  return {
+    queryKey: ['metrics', hours],
+    queryFn: () => api<MetricsResponse>(`/api/metrics?hours=${hours}`),
+    staleTime: 30000,
+    refetchInterval: 60000,
+  }
+}
+
+export function roomsQuery(hours: number) {
+  return {
+    queryKey: ['chart-history', hours],
+    queryFn: () => api<HistoryResponse>(`/api/history?hours=${hours}&points=1200`),
+    staleTime: 30000,
+    refetchInterval: 60000,
+  }
+}
 
 export function historySpan(state: StateSnapshot): number {
   return state.history_since ? Date.now() / 1000 - state.history_since : 0
@@ -52,7 +87,9 @@ export function bestRange({
   )
 }
 
-export async function drawRoomChart({
+export function drawRoomChart({
+  data,
+  metrics,
   svg,
   legend,
   hours,
@@ -63,6 +100,8 @@ export async function drawRoomChart({
   panel,
   heat = false,
 }: {
+  data: HistoryResponse
+  metrics?: MetricsResponse
   svg: SVGSVGElement
   legend: HTMLElement
   hours: number
@@ -73,20 +112,7 @@ export async function drawRoomChart({
   panel?: PanelOptions
   /** attach each room's valve states, so the readout can say which rooms are heating */
   heat?: boolean
-}): Promise<void> {
-  const tok = (chartTokens.get(svg) || 0) + 1
-  chartTokens.set(svg, tok)
-  let data: HistoryResponse
-  let metrics: MetricsResponse | null = null
-  try {
-    ;[data, metrics] = await Promise.all([
-      api<HistoryResponse>(`/api/history?hours=${hours}`),
-      heat ? api<MetricsResponse>(`/api/metrics?hours=${hours}`) : null,
-    ])
-  } catch {
-    return
-  }
-  if (chartTokens.get(svg) !== tok) return
+}): void {
   const pal = palette(),
     series: ChartSeries[] = []
   let bands: [number, number][] = []
@@ -122,7 +148,10 @@ export async function drawRoomChart({
       // the same reading Inicio shows, so "Ahora" agrees across pages
       current: r ? live(r.temperature) : null,
       note: r && off ? 'apagada' : undefined,
-      heat: metrics && r ? r.outputs.map((o) => metrics[`Salidas · ${o.label}`] ?? []) : undefined,
+      heat:
+        heat && metrics && r
+          ? r.outputs.map((o) => metrics[`Salidas · ${o.label}`] ?? [])
+          : undefined,
     }
     series.push(main)
     // the stored target, not today's mode: a room switched off now still shows the target it had
@@ -146,14 +175,16 @@ export async function drawRoomChart({
   if (onlyRoom !== null && what === 'temp') {
     const r = state.rooms.find((r) => String(r.id) === onlyRoom)
     const keys = (r?.outputs || []).map((o) => `Salidas · ${o.label}`)
-    if (keys.length) {
-      try {
-        bands = onIntervals(await api<MetricsResponse>(`/api/metrics?hours=${hours}`), keys)
-      } catch {
-        /* ignore */
-      }
-    }
-    if (chartTokens.get(svg) !== tok) return
+    if (keys.length && metrics) bands = onIntervals(metrics, keys)
   }
-  lineChart({ svg, legend, series, hours, yUnit: what === 'hum' ? '%' : '°', bands, timeRange, ...panelArgs(panel) })
+  lineChart({
+    svg,
+    legend,
+    series,
+    hours,
+    yUnit: what === 'hum' ? '%' : '°',
+    bands,
+    timeRange,
+    ...panelArgs(panel),
+  })
 }

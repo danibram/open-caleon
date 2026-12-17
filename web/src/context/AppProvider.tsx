@@ -1,5 +1,7 @@
+import { remember } from '../lib/offline.ts'
+import { Offline } from '../components/Offline.tsx'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { useCallback, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useCallback, useMemo, useRef, useState, type ReactNode } from 'react'
 import { api as request, type ApiOptions } from '../api/client.ts'
 import { AskDialog, type AskUiState } from '../components/AskDialog.tsx'
 import { useNow } from '../hooks/useNow.ts'
@@ -8,9 +10,12 @@ import { AppContext, type AskOptions } from './AppContext.tsx'
 
 import type { Snapshot } from '../api/types.ts'
 
-const STALE = new Promise<never>(() => {})
-
-const fetchState = () => request<Snapshot>('/api/state')
+const fetchState = async () => {
+  const state = await request<Snapshot>('/api/state')
+  if (!Array.isArray(state.rooms)) throw new Error('Lectura incorrecta')
+  remember(state)
+  return state
+}
 
 export function AppProvider({ children }: { children: ReactNode }) {
   const queryClient = useQueryClient()
@@ -22,14 +27,40 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [askUi, setAskUi] = useState<AskUiState | null>(null)
   const now = useNow()
 
-  const { data: S = null, refetch } = useQuery({
+  const [disconnected, setDisconnected] = useState(!navigator.onLine)
+  const {
+    data: S = null,
+    refetch,
+    isError,
+  } = useQuery({
     queryKey: ['state'],
     queryFn: fetchState,
     refetchInterval: 15000,
-    retry: 2,
+    retry: false,
+    networkMode: 'always',
+    refetchOnReconnect: 'always',
   })
 
-  const reloadState = useCallback(() => refetch(), [refetch])
+  const reloadState = useCallback(async () => {
+    const response = await refetch()
+    if (response.isSuccess) setDisconnected(false)
+    return response
+  }, [refetch])
+  useEffect(() => {
+    const off = () => {
+      setDisconnected(true)
+      dlgRef.current?.close()
+    }
+    const on = () => {
+      void reloadState()
+    }
+    window.addEventListener('offline', off)
+    window.addEventListener('online', on)
+    return () => {
+      window.removeEventListener('offline', off)
+      window.removeEventListener('online', on)
+    }
+  }, [reloadState])
 
   const setS = useCallback(
     (value: Snapshot | null | ((prev: Snapshot | null) => Snapshot | null)) => {
@@ -50,6 +81,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, [])
 
   const toast = useCallback((msg: string, ms = 3500) => {
+    if (msg.includes('Vista cerrada')) return
     let text = msg
     if (/^(No se pudo|No se aplicó|Modo solo lectura)/i.test(text)) {
       text = 'No se aplicó · ' + shortErr(text)
@@ -61,11 +93,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
     setTimeout(() => t.remove(), ms)
   }, [])
 
-  // a reply for a view the user already left neither resolves nor rejects
   const api = useCallback(async <T,>(path: string, opts: ApiOptions = {}): Promise<T> => {
+    if (!navigator.onLine && (opts.body !== undefined || (opts.method && opts.method !== 'GET')))
+      throw new Error('Sin conexión con el servidor')
     const seq = navGenRef.current
     const [res] = await Promise.allSettled([request<T>(path, opts)])
-    if (!opts.any && seq !== navGenRef.current) return STALE
+    if (!opts.any && seq !== navGenRef.current)
+      throw new DOMException('Vista cerrada', 'AbortError')
     if (res.status === 'rejected') throw res.reason
     return res.value
   }, [])
@@ -103,7 +137,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, [])
 
   const age = S?.updated ? now / 1000 - S.updated : 1e9
-  const staleData = !!(S?.error || age > 180)
+  const staleData = !!(disconnected || isError || S?.error || age > 180)
 
   const value = useMemo(
     () => ({
@@ -120,12 +154,28 @@ export function AppProvider({ children }: { children: ReactNode }) {
       setRoomBusy,
       staleData,
     }),
-    [S, setS, reloadState, api, toast, ask, rereadSoon, navGen, bumpNav, roomBusy, setRoomBusy, staleData],
+    [
+      S,
+      setS,
+      reloadState,
+      api,
+      toast,
+      ask,
+      rereadSoon,
+      navGen,
+      bumpNav,
+      roomBusy,
+      setRoomBusy,
+      staleData,
+    ],
   )
 
   return (
     <AppContext.Provider value={value}>
-      {children}
+      {(disconnected || isError) && <Offline retry={reloadState} />}
+      <div hidden={disconnected || isError} inert={disconnected || isError}>
+        {children}
+      </div>
       <AskDialog ref={dlgRef} askUi={askUi} setAskUi={setAskUi} onResolve={resolveAsk} />
     </AppContext.Provider>
   )

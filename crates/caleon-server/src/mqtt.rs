@@ -411,6 +411,9 @@ pub fn parse_command(topic: &str, payload: &str, base: &str) -> Option<Command> 
         return None;
     }
     let id: u16 = parts.next()?.parse().ok()?;
+    if id == SYSTEM_ROOM {
+        return None;
+    }
     if parts.next()? != "set" {
         return None;
     }
@@ -432,6 +435,7 @@ pub fn parse_command(topic: &str, payload: &str, base: &str) -> Option<Command> 
         ("temperature", None) => payload
             .parse()
             .ok()
+            .filter(|t| crate::app::valid_target(*t))
             .map(|target| Command::Target { id, target }),
         _ => None,
     }
@@ -443,19 +447,26 @@ pub fn steps(current: f64, target: f64) -> i32 {
 }
 
 fn set_mode(app: &App, id: u16, mode: &str) -> Result<()> {
-    let st = app.device.room_state(
+    app.change_room(
         id,
         &RoomChange {
             mode: Some(mode.into()),
             ..Default::default()
         },
     )?;
-    app.apply_room_state(id, st);
     Ok(())
 }
 
 /// Applies a command to the thermostat. Blocking.
 pub fn execute(app: &App, cmd: &Command) -> Result<()> {
+    let room = match cmd {
+        Command::House { .. } => SYSTEM_ROOM,
+        Command::Hvac { id, .. } | Command::Preset { id, .. } | Command::Target { id, .. } => *id,
+    };
+    anyhow::ensure!(
+        !app.read_only && app.controls(room),
+        "Habitación no disponible"
+    );
     match cmd {
         Command::Hvac { id, heat: false } => set_mode(app, *id, "off"),
         Command::Hvac { id, heat: true } => {
@@ -469,27 +480,15 @@ pub fn execute(app: &App, cmd: &Command) -> Result<()> {
         Command::Preset { id, mode } => set_mode(app, *id, mode),
         Command::House { mode } => set_mode(app, SYSTEM_ROOM, mode),
         Command::Target { id, target } => {
-            let mut cur = app.device.room_state(*id, &RoomChange::default())?;
-            let Some(mut now) = parse_number(&cur.tset) else {
-                bail!("room {id} is off: switch it on before setting a temperature");
-            };
-            // one relative step at a time, reading the answer back, so a lost packet cannot overshoot
-            for _ in 0..60 {
-                let n = steps(now, *target);
-                if n == 0 {
-                    break;
-                }
-                cur = app.device.room_state(
-                    *id,
-                    &RoomChange {
-                        tdelta: Some(n.signum() as i8),
-                        ..Default::default()
-                    },
-                )?;
-                app.apply_room_state(*id, cur.clone());
-                now = parse_number(&cur.tset)
-                    .ok_or_else(|| anyhow!("room {id} answered without a setpoint"))?;
-            }
+            let cur = app.device.room_state(*id, &RoomChange::default())?;
+            let mode = cur.mode.split_whitespace().next().unwrap_or("").to_string();
+            anyhow::ensure!(
+                mode != "off",
+                "Enciende la habitación antes de cambiar la consigna"
+            );
+            let updated = app.adjust(*id, cur, &mode, *target)?;
+            app.apply_room_state(*id, updated);
+            app.store.set_mode_temp(*id, &mode, *target)?;
             Ok(())
         }
     }
@@ -555,6 +554,48 @@ async fn run(app: Arc<App>, cfg: Config) {
         });
     }
 
+    let (commands, mut pending) = tokio::sync::mpsc::channel::<Command>(16);
+    {
+        let app = app.clone();
+        tokio::spawn(async move {
+            while let Some(cmd) = pending.recv().await {
+                let a = app.clone();
+                let c = cmd.clone();
+                let room = match cmd {
+                    Command::Hvac { id, .. }
+                    | Command::Preset { id, .. }
+                    | Command::Target { id, .. } => Some(id),
+                    Command::House { .. } => None,
+                };
+                let said = match &cmd {
+                    Command::Hvac { heat: false, .. } => "Modo Apagado".to_string(),
+                    Command::Hvac { heat: true, .. } => "Encendida (Normal)".to_string(),
+                    Command::Preset { mode, .. } => format!(
+                        "Modo {}",
+                        match *mode {
+                            "eco" => "Eco",
+                            "turbo" => "Confort",
+                            _ => "Normal",
+                        }
+                    ),
+                    Command::Target { target, .. } => {
+                        format!("Consigna → {target:.1} °C").replace('.', ",")
+                    }
+                    Command::House { mode } => {
+                        format!("Toda la casa: modo {}", house_label(mode))
+                    }
+                };
+                match a.run_device(move |device| execute(device, &c)).await {
+                    Ok(Ok(())) => {
+                        app.log("ha", room, said);
+                        crate::web::reread_later(&app, room, true)
+                    }
+                    Ok(Err(e)) => tracing::warn!("mqtt: {cmd:?} failed: {e:#}"),
+                    Err(e) => tracing::warn!("mqtt: {cmd:?} panicked: {e}"),
+                }
+            }
+        });
+    }
     loop {
         match eventloop.poll().await {
             Ok(Event::Incoming(Packet::ConnAck(_))) => {
@@ -583,39 +624,8 @@ async fn run(app: Arc<App>, cfg: Config) {
                     }
                     Some(cmd) => {
                         tracing::info!("mqtt: {} {payload:?} -> {cmd:?}", p.topic);
-                        let a = app.clone();
-                        let c = cmd.clone();
-                        let room = match cmd {
-                            Command::Hvac { id, .. }
-                            | Command::Preset { id, .. }
-                            | Command::Target { id, .. } => Some(id),
-                            Command::House { .. } => None,
-                        };
-                        let said = match &cmd {
-                            Command::Hvac { heat: false, .. } => "Modo Apagado".to_string(),
-                            Command::Hvac { heat: true, .. } => "Encendida (Normal)".to_string(),
-                            Command::Preset { mode, .. } => format!(
-                                "Modo {}",
-                                match *mode {
-                                    "eco" => "Eco",
-                                    "turbo" => "Confort",
-                                    _ => "Normal",
-                                }
-                            ),
-                            Command::Target { target, .. } => {
-                                format!("Consigna → {target:.1} °C").replace('.', ",")
-                            }
-                            Command::House { mode } => {
-                                format!("Toda la casa: modo {}", house_label(mode))
-                            }
-                        };
-                        match tokio::task::spawn_blocking(move || execute(&a, &c)).await {
-                            Ok(Ok(())) => {
-                                app.log("ha", room, said);
-                                crate::web::reread_later(&app, room, true)
-                            }
-                            Ok(Err(e)) => tracing::warn!("mqtt: {cmd:?} failed: {e:#}"),
-                            Err(e) => tracing::warn!("mqtt: {cmd:?} panicked: {e}"),
+                        if commands.try_send(cmd).is_err() {
+                            tracing::warn!("mqtt: cola de órdenes llena");
                         }
                     }
                     None => tracing::debug!("mqtt: ignored {} {payload:?}", p.topic),

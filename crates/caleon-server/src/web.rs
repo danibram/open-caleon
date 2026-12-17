@@ -13,6 +13,13 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
+mod backups;
+mod prometheus;
+mod rooms;
+use prometheus::prometheus;
+use rooms::{room_change, room_modes};
+mod week;
+use backups::*;
 type AppState = Arc<App>;
 
 pub struct ApiError(StatusCode, String);
@@ -117,12 +124,12 @@ pub(crate) fn reread_later(app: &AppState, room: Option<u16>, now: bool) {
             if REREAD_GEN.load(Ordering::SeqCst) != gen {
                 return;
             }
-            let a = app.clone();
-            let r = tokio::task::spawn_blocking(move || match room {
-                Some(id) => a.refresh_room(id),
-                None => a.refresh(false),
-            })
-            .await;
+            let r = app
+                .run_device(move |a| match room {
+                    Some(id) => a.refresh_room(id),
+                    None => a.refresh(false),
+                })
+                .await;
             if let Ok(Err(e)) = r {
                 tracing::debug!("reread after change: {e}");
             }
@@ -130,13 +137,23 @@ pub(crate) fn reread_later(app: &AppState, room: Option<u16>, now: bool) {
     });
 }
 
-/// Runs blocking device work off the async runtime.
+/// File and database work can run while a thermostat command owns the queue.
 async fn blocking<T: Send + 'static>(
     app: &AppState,
     f: impl FnOnce(&App) -> anyhow::Result<T> + Send + 'static,
 ) -> Result<T, ApiError> {
     let app = app.clone();
     tokio::task::spawn_blocking(move || f(&app))
+        .await
+        .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+        .map_err(Into::into)
+}
+
+async fn command<T: Send + 'static>(
+    app: &AppState,
+    f: impl FnOnce(&App) -> anyhow::Result<T> + Send + 'static,
+) -> Result<T, ApiError> {
+    app.run_device(f)
         .await
         .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
         .map_err(Into::into)
@@ -154,7 +171,7 @@ pub fn router(app: AppState) -> Router {
         .route("/api/events", get(events))
         .route("/api/rooms/:id", post(room_change))
         .route("/api/rooms/:id/modes", post(room_modes))
-        .route("/api/rooms/:id/timer", get(timer_get))
+        .route("/api/rooms/:id/timer", get(timer_get).put(week::save_week))
         .route("/api/rooms/:id/timer/:day", put(timer_put))
         .route("/api/rooms/:id/timer/:day/copy", post(timer_copy))
         .route("/api/menu/action", post(menu_action))
@@ -224,6 +241,10 @@ fn asset_mime(path: &str) -> &'static str {
         "text/css"
     } else if path.ends_with(".svg") {
         "image/svg+xml"
+    } else if path.ends_with(".webmanifest") {
+        "application/manifest+json"
+    } else if path.ends_with(".png") {
+        "image/png"
     } else if path.ends_with(".woff2") {
         "font/woff2"
     } else {
@@ -301,190 +322,44 @@ async fn state(State(app): State<AppState>) -> Json<Value> {
     Json(v)
 }
 
-/// The last read in Prometheus text format, for a scrape job (PROMETHEUS=0 turns it off).
-async fn prometheus(State(app): State<AppState>) -> Response {
-    if !app.prometheus {
-        return StatusCode::NOT_FOUND.into_response();
-    }
-    let snap = app.snapshot.read().unwrap().clone();
-    (
-        [(
-            header::CONTENT_TYPE,
-            "text/plain; version=0.0.4; charset=utf-8",
-        )],
-        prometheus_text(&snap, app.device.calls()),
-    )
-        .into_response()
-}
-
-/// Device an input or output belongs to: "116.B" -> "°CALEONbox"; a bare "1" is the thermostat.
-fn device_of<'a>(snap: &'a crate::app::Snapshot, label: &str) -> &'a str {
-    match label.split_once('.') {
-        Some((id, _)) if id.chars().all(|c| c.is_ascii_digit()) => snap
-            .devices
-            .get(id)
-            .and_then(Value::as_str)
-            .unwrap_or("CAN"),
-        _ => "°CALEON",
-    }
-}
-
-fn prometheus_text(snap: &crate::app::Snapshot, device_calls: (u64, usize)) -> String {
-    type Labels<'a> = Vec<(&'a str, &'a str)>;
-    fn esc(s: &str) -> String {
-        s.replace('\\', "\\\\")
-            .replace('"', "\\\"")
-            .replace('\n', "\\n")
-    }
-    fn labels(l: &[(&str, &str)]) -> String {
-        if l.is_empty() {
-            return String::new();
-        }
-        format!(
-            "{{{}}}",
-            l.iter()
-                .map(|(k, v)| format!("{k}=\"{}\"", esc(v)))
-                .collect::<Vec<_>>()
-                .join(",")
-        )
-    }
-    let mut out = String::new();
-    let mut metric = |name: &str, help: &str, samples: &[(Labels, f64)]| {
-        if samples.is_empty() {
-            return;
-        }
-        out.push_str(&format!("# HELP {name} {help}\n# TYPE {name} gauge\n"));
-        for (l, v) in samples {
-            out.push_str(&format!("{name}{} {v}\n", labels(l)));
-        }
-    };
-    let ok = snap.error.is_none() && snap.updated.is_some();
-    metric(
-        "caleon_up",
-        "1 when the last read of the thermostat succeeded.",
-        &[(vec![], if ok { 1.0 } else { 0.0 })],
-    );
-    if let Some(t) = snap.updated {
-        metric(
-            "caleon_last_read_timestamp_seconds",
-            "Unix time of the last successful read.",
-            &[(vec![], t as f64)],
-        );
-    }
-    let ids: Vec<String> = snap.rooms.iter().map(|r| r.id.to_string()).collect();
-    let (mut temp, mut hum, mut set, mut mode, mut heating, mut outputs) =
-        (vec![], vec![], vec![], vec![], vec![], vec![]);
-    for (r, id) in snap.rooms.iter().zip(&ids) {
-        let base: Labels = vec![("id", id), ("room", &r.name), ("type", &r.kind)];
-        if let Some(v) = parse_number(&r.temperature) {
-            temp.push((base.clone(), v));
-        }
-        if let Some(v) = parse_number(&r.humidity) {
-            hum.push((base.clone(), v));
-        }
-        if let Some(st) = &r.state {
-            if let Some(v) = parse_number(&st.tset) {
-                set.push((base.clone(), v));
-            }
-            let cur = st.mode.split(' ').next().unwrap_or("");
-            for m in ROOM_MODES {
-                let mut l = base.clone();
-                l.push(("mode", m));
-                mode.push((l, if m == cur { 1.0 } else { 0.0 }));
-            }
-            let on = r.outputs.iter().any(|o| o["on"].as_bool().unwrap_or(false));
-            heating.push((base.clone(), if on { 1.0 } else { 0.0 }));
-        }
-        for o in &r.outputs {
-            let mut l = base.clone();
-            l.push(("zone", o["zone"].as_str().unwrap_or("")));
-            l.push(("output", o["label"].as_str().unwrap_or("")));
-            l.push(("device", device_of(snap, o["label"].as_str().unwrap_or(""))));
-            outputs.push((
-                l,
-                if o["on"].as_bool().unwrap_or(false) {
-                    1.0
-                } else {
-                    0.0
-                },
-            ));
-        }
-    }
-    metric(
-        "caleon_room_temperature_celsius",
-        "Room temperature.",
-        &temp,
-    );
-    metric(
-        "caleon_room_humidity_percent",
-        "Room relative humidity, where the room has a humidity sensor.",
-        &hum,
-    );
-    metric(
-        "caleon_room_setpoint_celsius",
-        "Room setpoint; absent while the room is off.",
-        &set,
-    );
-    metric(
-        "caleon_room_mode",
-        "1 for the room's active mode (off, regular, eco, turbo), 0 for the others.",
-        &mode,
-    );
-    metric(
-        "caleon_room_heating",
-        "1 while a zone valve of the room is open.",
-        &heating,
-    );
-    metric(
-        "caleon_output_on",
-        "Zone valves of the central unit, by room.",
-        &outputs,
-    );
-    let status: Vec<(Labels, f64)> = snap
-        .status
-        .iter()
-        .filter_map(|m| {
-            m.value.map(|v| {
-                (
-                    vec![
-                        ("key", m.key.as_str()),
-                        ("group", m.group.as_str()),
-                        ("label", m.label.as_str()),
-                        ("unit", m.unit.as_str()),
-                        ("device", device_of(snap, &m.label)),
-                    ],
-                    v,
-                )
-            })
-        })
-        .collect();
-    metric("caleon_status", "Every numeric value of the device status screens: sensors, outputs, circuit pump, boiler demand.", &status);
-    let (calls, last_minute) = device_calls;
-    out.push_str(&format!(
-        "# HELP caleon_device_calls_total Queries sent to the thermostat since start.\n# TYPE caleon_device_calls_total counter\ncaleon_device_calls_total {calls}\n# HELP caleon_device_calls_per_minute Queries sent to the thermostat in the last minute.\n# TYPE caleon_device_calls_per_minute gauge\ncaleon_device_calls_per_minute {last_minute}\n"
-    ));
-    out
-}
-
 async fn refresh(State(app): State<AppState>) -> ApiResult {
-    blocking(&app, |a| a.refresh(true)).await?;
+    command(&app, |a| a.refresh(true)).await?;
     Ok(state(State(app)).await)
 }
 
 #[derive(Deserialize)]
 struct HoursQuery {
     hours: Option<f64>,
+    points: Option<u32>,
+    #[serde(default)]
+    activity: bool,
+}
+
+impl HoursQuery {
+    fn span(&self) -> Result<i64, ApiError> {
+        let hours = self.hours.unwrap_or(24.0);
+        if !hours.is_finite() || !(0.0..=8784.0).contains(&hours) || hours == 0.0 {
+            return Err(bad("Periodo fuera de rango"));
+        }
+        Ok((hours * 3600.0).ceil() as i64)
+    }
 }
 
 async fn history(State(app): State<AppState>, Query(q): Query<HoursQuery>) -> ApiResult {
-    let since = now() - (q.hours.unwrap_or(24.0) * 3600.0) as i64;
+    let since = now() - q.span()?;
     Ok(Json(
-        blocking(&app, move |a| a.store.room_history(since)).await?,
+        blocking(&app, move |a| {
+            let bucket = q.points.map_or(1, |p| {
+                ((now() - since) / i64::from(p.clamp(60, 5000))).max(1)
+            });
+            a.store.history(since, bucket, q.activity)
+        })
+        .await?,
     ))
 }
 
 async fn metrics(State(app): State<AppState>, Query(q): Query<HoursQuery>) -> ApiResult {
-    let since = now() - (q.hours.unwrap_or(24.0) * 3600.0) as i64;
+    let since = now() - q.span()?;
     Ok(Json(
         blocking(&app, move |a| a.store.metric_history(since, 600)).await?,
     ))
@@ -506,202 +381,15 @@ async fn events(
 }
 
 async fn message_log(State(app): State<AppState>) -> ApiResult {
-    Ok(Json(blocking(&app, |a| a.device.message_log()).await?))
+    Ok(Json(command(&app, |a| a.device.message_log()).await?))
 }
 
 fn check_room(app: &App, id: u16) -> Result<(), ApiError> {
-    let snap = app.snapshot.read().unwrap();
-    if id == SYSTEM_ROOM && snap.system.is_some() || snap.rooms.iter().any(|r| r.id == id) {
+    if app.controls(id) {
         Ok(())
     } else {
         Err(ApiError(StatusCode::NOT_FOUND, format!("no room {id}")))
     }
-}
-
-/// Body: one of {"tdelta": ±1}, {"mode": ...}, {"name": ...}, {"season": ...},
-/// {"vacation": "yyyy-MM-dd HH:mm"} or {"vacation": null} to cancel.
-async fn room_change(
-    State(app): State<AppState>,
-    Path(id): Path<u16>,
-    Json(body): Json<Value>,
-) -> ApiResult {
-    guard_write(&app)?;
-    check_room(&app, id)?;
-    let mut change = RoomChange::default();
-    let mut cancel_holiday = false;
-    if let Some(d) = body.get("tdelta") {
-        let d = d
-            .as_i64()
-            .filter(|d| *d == 1 || *d == -1)
-            .ok_or_else(|| bad("tdelta must be 1 or -1"))?;
-        change.tdelta = Some(d as i8);
-    } else if let Some(m) = body.get("mode") {
-        let m = m
-            .as_str()
-            .filter(|m| ROOM_MODES.contains(m))
-            .ok_or_else(|| bad("mode must be off, regular, eco or turbo"))?;
-        change.mode = Some(m.into());
-    } else if let Some(n) = body.get("name") {
-        let n = n
-            .as_str()
-            .map(str::trim)
-            .filter(|n| !n.is_empty() && n.len() <= 32)
-            .ok_or_else(|| bad("invalid name"))?;
-        change.name = Some(n.into());
-    } else if let Some(s) = body.get("season") {
-        let s = s
-            .as_str()
-            .filter(|s| *s == "heating" || *s == "cooling")
-            .ok_or_else(|| bad("season must be heating or cooling"))?;
-        change.season = Some(s.into());
-    } else if let Some(v) = body.get("vacation") {
-        match v.as_str() {
-            Some(s) => {
-                let ok = s.len() == 16
-                    && s.chars().enumerate().all(|(i, c)| match i {
-                        4 | 7 => c == '-',
-                        10 => c == ' ',
-                        13 => c == ':',
-                        _ => c.is_ascii_digit(),
-                    });
-                if !ok {
-                    return Err(bad("vacation must be 'yyyy-MM-dd HH:mm'"));
-                }
-                change.vacation = Some(s.into());
-            }
-            None => cancel_holiday = true,
-        }
-    } else {
-        return Err(bad("nothing to change"));
-    }
-    tracing::info!("room {id} change {body}");
-    let st = blocking(&app, move |a| {
-        if cancel_holiday {
-            // the app cancels holiday mode by re-sending the current mode
-            let cur = a.device.room_state(id, &RoomChange::default())?;
-            let mode = cur
-                .mode
-                .split(' ')
-                .next()
-                .filter(|m| !m.is_empty())
-                .unwrap_or("regular")
-                .to_string();
-            change.mode = Some(mode);
-        }
-        let st = a.device.room_state(id, &change)?;
-        a.apply_room_state(id, st.clone());
-        // "all rooms" changes every room, so read them all before answering and the answer shows it.
-        // A single room answers right away; its valves and the rest follow in the background.
-        if id == SYSTEM_ROOM {
-            if let Err(e) = a.refresh(false) {
-                tracing::debug!("reread after change: {e}");
-            }
-        }
-        Ok(st)
-    })
-    .await?;
-    let what = if let Some(d) = body.get("tdelta").and_then(Value::as_i64) {
-        format!(
-            "Consigna {} → {}",
-            if d > 0 { "+0,5" } else { "−0,5" },
-            st.tset.replace('.', ",")
-        )
-    } else if let Some(m) = body.get("mode").and_then(Value::as_str) {
-        format!("Modo {}", mode_label(m))
-    } else if let Some(n) = body.get("name").and_then(Value::as_str) {
-        format!("Nombre cambiado a «{}»", n.trim())
-    } else if let Some(s) = body.get("season").and_then(Value::as_str) {
-        format!(
-            "Estación: {}",
-            if s == "cooling" {
-                "refrigeración"
-            } else {
-                "calefacción"
-            }
-        )
-    } else if body.get("vacation").map(Value::is_null).unwrap_or(false) {
-        "Vacaciones terminadas".to_string()
-    } else if let Some(v) = body.get("vacation").and_then(Value::as_str) {
-        format!("Vacaciones hasta {v}")
-    } else {
-        "Cambio".to_string()
-    };
-    if id == SYSTEM_ROOM {
-        app.log("web", None, format!("Toda la casa: {what}"));
-    } else {
-        app.log("web", Some(id), what);
-    }
-    reread_later(&app, (id != SYSTEM_ROOM).then_some(id), true);
-    let mut v = serde_json::to_value(st).unwrap();
-    v["state"] = state(State(app)).await.0;
-    Ok(Json(v))
-}
-
-#[derive(Deserialize)]
-struct ModeTempsBody {
-    regular: Option<f64>,
-    eco: Option<f64>,
-    turbo: Option<f64>,
-    /// Also visit the modes not given, to learn their setpoints.
-    #[serde(default)]
-    read: bool,
-}
-
-/// Body: `{"regular": 21.5, "eco": 18, "turbo": 23, "read": true}`, any subset. The room visits each
-/// mode briefly and comes back to the mode it had.
-async fn room_modes(
-    State(app): State<AppState>,
-    Path(id): Path<u16>,
-    Json(b): Json<ModeTempsBody>,
-) -> ApiResult {
-    guard_write(&app)?;
-    check_room(&app, id)?;
-    if id == SYSTEM_ROOM {
-        return Err(bad("mode temperatures are set per room"));
-    }
-    let mut targets = Vec::new();
-    for (mode, v) in [("regular", b.regular), ("eco", b.eco), ("turbo", b.turbo)] {
-        if let Some(v) = v {
-            if !(5.0..=30.0).contains(&v) || (v * 2.0).fract() != 0.0 {
-                return Err(bad("temperatures go from 5 to 30 in half-degree steps"));
-            }
-            targets.push((mode.to_string(), v));
-        }
-    }
-    if targets.is_empty() && !b.read {
-        return Err(bad("nothing to change"));
-    }
-    tracing::info!("room {id} mode temps {targets:?} read={}", b.read);
-    let read = b.read;
-    let said: Vec<String> = targets
-        .iter()
-        .map(|(m, v)| format!("{} {}", mode_label(m), fmt_temp(*v)))
-        .collect();
-    let seen = blocking(&app, move |a| a.set_mode_temps(id, &targets, read)).await?;
-    if said.is_empty() {
-        let got: Vec<String> = seen
-            .iter()
-            .filter_map(|(m, v)| {
-                v.as_f64()
-                    .map(|v| format!("{} {}", mode_label(m), fmt_temp(v)))
-            })
-            .collect();
-        app.log(
-            "web",
-            Some(id),
-            format!("Temperaturas de los modos leídas: {}", got.join(" · ")),
-        );
-    } else {
-        app.log(
-            "web",
-            Some(id),
-            format!("Temperaturas de los modos: {}", said.join(" · ")),
-        );
-    }
-    reread_later(&app, Some(id), true);
-    Ok(Json(
-        json!({"temps": seen, "mode_temps": app.store.mode_temps()}),
-    ))
 }
 
 #[derive(Deserialize)]
@@ -730,7 +418,7 @@ async fn timer_get(
 ) -> ApiResult {
     check_room(&app, id)?;
     let t = timer_type(id, &q);
-    let v = blocking(&app, move |a| a.device.room_timer(id, t, None)).await?;
+    let v = command(&app, move |a| a.device.room_timer(id, t, None)).await?;
     Ok(Json(week_json(id, &v)))
 }
 
@@ -754,7 +442,7 @@ async fn timer_put(
         device::bitfield(&body.slots, device::timer_modes(id)).map_err(|e| bad(e.to_string()))?;
     let t = timer_type(id, &q);
     tracing::info!("room {id} timer type {t} day {day} set");
-    let v = blocking(&app, move |a| a.device.room_timer(id, t, Some((day, bf)))).await?;
+    let v = command(&app, move |a| a.write_day(id, t, day, bf)).await?;
     app.log(
         "web",
         (id != SYSTEM_ROOM).then_some(id),
@@ -790,7 +478,7 @@ async fn timer_copy(
         "room {id} timer type {t} copy day {day} to mask {:#09b}",
         body.mask
     );
-    let v = blocking(&app, move |a| {
+    let v = command(&app, move |a| {
         a.device.room_timer_copy(id, t, day, body.mask)
     })
     .await?;
@@ -833,7 +521,7 @@ async fn menu_action(State(app): State<AppState>, Json(b): Json<MenuActionBody>)
     tracing::info!("menu action {:?} on {:?}", b.action, b.id);
     let writes = !is_navigation(&b.action);
     let b_action = b.action.clone();
-    let v = blocking(&app, move |a| {
+    let v = command(&app, move |a| {
         let ext = a.extended();
         let menu = a.device.menu_action(ext, &b.id, &b.action)?;
         let kind = menu["type"].as_str().unwrap_or("").to_string();
@@ -868,7 +556,7 @@ async fn menu_detail(
     let id = q.get("id").cloned().ok_or_else(|| bad("missing id"))?;
     let kind = q.get("type").cloned().ok_or_else(|| bad("missing type"))?;
     Ok(Json(
-        blocking(&app, move |a| {
+        command(&app, move |a| {
             a.device.menu_detail(a.extended(), &kind, &id)
         })
         .await?,
@@ -887,134 +575,9 @@ async fn menu_set(State(app): State<AppState>, Json(b): Json<Value>) -> ApiResul
         .to_string();
     tracing::info!("menu set {kind} {id}: {b}");
     let said = format!("Experto: {kind} guardado en {id}");
-    let v = blocking(&app, move |a| a.device.menu_set(&kind, &id, &b)).await?;
+    let v = command(&app, move |a| a.device.menu_set(&kind, &id, &b)).await?;
     app.log("web", None, said);
     reread_later(&app, None, false);
-    Ok(Json(v))
-}
-
-async fn backups_list(State(app): State<AppState>) -> ApiResult {
-    Ok(Json(json!(blocking(&app, |a| a.list_backups()).await?)))
-}
-
-async fn backup_create(State(app): State<AppState>) -> ApiResult {
-    if app.crawling.load(Ordering::SeqCst) {
-        return Err(ApiError(
-            StatusCode::CONFLICT,
-            "Ya hay una copia en curso".into(),
-        ));
-    }
-    let name = blocking(&app, |a| a.create_backup("manual", false)).await?;
-    app.log(
-        "web",
-        None,
-        format!("Copia manual guardada ({})", name.as_deref().unwrap_or("?")),
-    );
-    Ok(Json(json!({"name": name})))
-}
-
-async fn backup_get(
-    State(app): State<AppState>,
-    Path(name): Path<String>,
-) -> Result<Response, ApiError> {
-    let n = name.clone();
-    let v = blocking(&app, move |a| a.read_backup(&n))
-        .await
-        .map_err(|e| ApiError(StatusCode::NOT_FOUND, e.1))?;
-    Ok((
-        [
-            (header::CONTENT_TYPE, "application/json".to_string()),
-            (
-                header::CONTENT_DISPOSITION,
-                format!("attachment; filename=\"{name}\""),
-            ),
-        ],
-        serde_json::to_vec_pretty(&v).unwrap(),
-    )
-        .into_response())
-}
-
-async fn backup_delete(State(app): State<AppState>, Path(name): Path<String>) -> ApiResult {
-    guard_write(&app)?;
-    let said = format!("Copia {name} borrada");
-    blocking(&app, move |a| {
-        a.read_backup(&name)?;
-        Ok(std::fs::remove_file(a.backups_dir().join(&name))?)
-    })
-    .await?;
-    app.log("web", None, said);
-    Ok(Json(json!({"ok": true})))
-}
-
-#[derive(Deserialize)]
-struct RestoreBody {
-    apply: bool,
-    #[serde(default = "yes")]
-    names: bool,
-    #[serde(default = "yes")]
-    timers: bool,
-    /// Optional uploaded backup; otherwise the named file is used.
-    backup: Option<Value>,
-}
-
-fn yes() -> bool {
-    true
-}
-
-async fn backup_restore(
-    State(app): State<AppState>,
-    Path(name): Path<String>,
-    Json(b): Json<RestoreBody>,
-) -> ApiResult {
-    if b.apply {
-        guard_write(&app)?;
-    }
-    if app.crawling.load(Ordering::SeqCst) {
-        return Err(ApiError(
-            StatusCode::CONFLICT,
-            "Ya hay una copia en curso".into(),
-        ));
-    }
-    if let Some(up) = &b.backup {
-        if up["format"]
-            .as_str()
-            .is_none_or(|f| !f.starts_with("caleon-backup/"))
-            || !up["rooms"].is_array()
-        {
-            return Err(bad(
-                "Ese archivo no es una copia de seguridad de esta aplicación",
-            ));
-        }
-    }
-    tracing::info!(
-        "restore {name} apply={} names={} timers={}",
-        b.apply,
-        b.names,
-        b.timers
-    );
-    let apply = b.apply;
-    let backup_name = name.clone();
-    let v = blocking(&app, move |a| {
-        let backup = match b.backup {
-            Some(v) => v,
-            None => a.read_backup(&name)?,
-        };
-        a.restore(&backup, b.apply, b.names, b.timers)
-    })
-    .await?;
-    if apply {
-        app.log(
-            "web",
-            None,
-            format!(
-                "Copia {} restaurada: {} cambios",
-                backup_name,
-                v["changes"].as_array().map_or(0, Vec::len)
-            ),
-        );
-        app.snapshot.write().unwrap().weeks_at = None;
-        reread_later(&app, None, false);
-    }
     Ok(Json(v))
 }
 
@@ -1060,7 +623,7 @@ async fn settings_set(State(app): State<AppState>, Json(b): Json<SettingsBody>) 
         b.transport,
         b.email
     );
-    blocking(&app, move |a| {
+    command(&app, move |a| {
         let want = a.device.id.clone();
         let found = caleon::locate(&host, &want)?;
         let settings = crate::connection::Settings {
@@ -1098,7 +661,7 @@ async fn menu_open(State(app): State<AppState>, Json(b): Json<MenuOpenBody>) -> 
             "Se está leyendo la configuración del equipo, espera a que termine".into(),
         ));
     }
-    let v = blocking(&app, move |a| {
+    let v = command(&app, move |a| {
         let ext = a.extended();
         let menu = a.renavigate(ext, &b.path)?;
         let kind = menu["type"].as_str().unwrap_or("").to_string();
@@ -1190,8 +753,8 @@ async fn weather_history(
     Query(query): Query<HoursQuery>,
 ) -> ApiResult {
     let hours = query.hours.unwrap_or(24.0);
-    if !hours.is_finite() || hours <= 0.0 || hours > 720.0 {
-        return Err(bad("El periodo debe estar entre 0 y 720 horas"));
+    if !hours.is_finite() || hours <= 0.0 || hours > 721.0 {
+        return Err(bad("El periodo debe estar entre 0 y 721 horas"));
     }
     let range = crate::weather::TimeRange {
         start: (now() - (hours * 3600.0) as i64).max(0),
@@ -1211,3 +774,6 @@ async fn weather_recover(State(app): State<AppState>) -> ApiResult {
     app.weather.request_recovery().map_err(weather_error)?;
     Ok(Json(json!({"started":true})))
 }
+
+#[cfg(test)]
+mod tests;

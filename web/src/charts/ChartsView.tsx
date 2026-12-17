@@ -1,14 +1,21 @@
+import { Analysis } from './Analysis.tsx'
 import { useEffect, useEffectEvent, useMemo, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { weatherQuery } from '../lib/weather.ts'
 import { WeatherChart, WeatherFoot } from './WeatherChart.tsx'
-import { api } from '../api/client.ts'
-import type { MetricPoint, MetricsResponse, StateSnapshot } from '../api/types.ts'
+import type { MetricPoint, StateSnapshot } from '../api/types.ts'
 import { useApp } from '../context/AppContext.tsx'
 import { isPresent } from '../lib/guards.ts'
 import { metricName } from '../lib/metrics.ts'
 import { roomTitle } from '../lib/rooms.ts'
-import { bestRange, historySpan, panelArgs, PROBES, type PanelOptions } from './chartData.ts'
+import {
+  metricsQuery,
+  bestRange,
+  historySpan,
+  panelArgs,
+  PROBES,
+  type PanelOptions,
+} from './chartData.ts'
 import { lineChart, unsync } from './lineChart.ts'
 import { RangeSeg } from './RangeSeg.tsx'
 import { RoomChart } from './RoomChart.tsx'
@@ -19,14 +26,41 @@ const SYNC_ONLY: PanelOptions = { sync: SYNC }
 
 export function ChartsView() {
   const { S } = useApp()
+  const [analysis, setAnalysis] = useState(false)
   if (!S) return null
-  return <Charts state={S} />
+  return (
+    <>
+      <div className="page-head">
+        <h3>Gráficas</h3>
+        <div className="seg">
+          <button
+            type="button"
+            className={!analysis ? 'active' : ''}
+            aria-pressed={!analysis}
+            onClick={() => setAnalysis(false)}
+          >
+            Evolución
+          </button>
+          <button
+            type="button"
+            className={analysis ? 'active' : ''}
+            aria-pressed={analysis}
+            onClick={() => setAnalysis(true)}
+          >
+            Análisis
+          </button>
+        </div>
+      </div>
+      {analysis ? <Analysis state={S} /> : <Charts state={S} />}
+    </>
+  )
 }
 
 function Charts({ state }: { state: StateSnapshot }) {
-  const [hours, setHours] = useState(() => bestRange({ ranges: [6, 24, 168, 720], want: 24, state }))
-  const drawTok = useRef(0)
-  const metrics = useRef<MetricsResponse | null>(null)
+  const [hours, setHours] = useState(() =>
+    bestRange({ ranges: [6, 24, 168, 720], want: 24, state }),
+  )
+  const { data: metrics } = useQuery(metricsQuery(hours))
   const { data: weather } = useQuery(weatherQuery)
   const timeRange = useMemo<[number, number]>(() => {
     const end = state.updated ?? 0
@@ -59,12 +93,11 @@ function Charts({ state }: { state: StateSnapshot }) {
     [],
   )
 
-
   const humRooms = state.rooms.filter((r) => r.humidity && r.humidity !== '--')
   const humSuffix = humRooms.length === 1 ? ' · ' + roomTitle(humRooms[0]) : ''
 
   const drawMetrics = useEffectEvent(() => {
-    const m = metrics.current
+    const m = metrics
     if (!m) return
 
     const c4Svg = c4SvgRef.current
@@ -111,7 +144,10 @@ function Charts({ state }: { state: StateSnapshot }) {
 
     const varies = (points: MetricPoint[]) => {
       const v = points.map((p) => p[1]).filter(isPresent)
-      return v.length > 1 && Math.max(...v) - Math.min(...v) > 0.05
+      return (
+        v.length > 1 &&
+        v.reduce((a, b) => Math.max(a, b)) - v.reduce((a, b) => Math.min(a, b)) > 0.05
+      )
     }
     const shownAnalog = analog.filter(({ points }) => varies(points))
     const c3Card = c3CardRef.current
@@ -133,31 +169,9 @@ function Charts({ state }: { state: StateSnapshot }) {
     })
   })
 
-
-  // fetches on the timer; a new snapshot only moves the time axis, so the cursor stays aligned with the room charts
-  const fetchMetrics = useEffectEvent(async () => {
-    const tok = ++drawTok.current
-    try {
-      const m = await api<MetricsResponse>(`/api/metrics?hours=${hours}`)
-      if (tok !== drawTok.current) return
-      metrics.current = m
-      drawMetrics()
-    } catch {
-      /* keep the last drawing */
-    }
-  })
-  useEffect(() => {
-    metrics.current = null
-    void fetchMetrics()
-    const id = window.setInterval(() => {
-      void fetchMetrics()
-    }, 60000)
-    return () => clearInterval(id)
-  }, [hours])
-
   useEffect(() => {
     drawMetrics()
-  }, [timeRange, heatPanel])
+  }, [timeRange, heatPanel, metrics])
 
   useEffect(() => {
     const c3 = c3SvgRef.current
@@ -187,7 +201,6 @@ function Charts({ state }: { state: StateSnapshot }) {
   return (
     <>
       <div className="page-head">
-        <h3>Gráficas</h3>
         <RangeSeg
           id="cRange"
           ranges={[6, 24, 168, 720]}
@@ -198,11 +211,16 @@ function Charts({ state }: { state: StateSnapshot }) {
       </div>
       {historySpan(state) < 168 * 3600 * 0.3 ? (
         <p className="muted small range-note">
-          Hay {Math.max(1, Math.round(historySpan(state) / 3600))} h de historial. 7 y 30 días se activan con más.
+          Hay {Math.max(1, Math.round(historySpan(state) / 3600))} h de historial. 7 y 30 días se
+          activan con más.
         </p>
       ) : null}
 
-      <section className="card chart-card stacked" ref={c4CardRef} aria-label="Temperatura, calefacción y exterior">
+      <section
+        className="card chart-card stacked"
+        ref={c4CardRef}
+        aria-label="Temperatura, calefacción y exterior"
+      >
         <div className="chart-head">
           <b>Temperatura, calefacción y exterior</b>
           <div className="legend" ref={roomsLegend} id="l1" />
@@ -235,7 +253,8 @@ function Charts({ state }: { state: StateSnapshot }) {
         </div>
         {weather && weatherOn ? <WeatherFoot view={weather} hours={hours} /> : null}
         <p className="chart-foot muted small">
-          Tramo animado: la habitación está calentando. Discontinua: su objetivo. Precisión de los sensores ±1 °C.
+          Tramo animado: la habitación está calentando. Discontinua: su objetivo. Precisión de los
+          sensores ±1 °C.
         </p>
       </section>
 
@@ -243,7 +262,15 @@ function Charts({ state }: { state: StateSnapshot }) {
         <div className="chart-head">
           <b>Humedad{humSuffix}</b>
         </div>
-        <RoomChart hours={hours} state={state} svgId="c2" what="hum" style={{ height: 180 }} timeRange={timeRange} panel={SYNC_ONLY} />
+        <RoomChart
+          hours={hours}
+          state={state}
+          svgId="c2"
+          what="hum"
+          style={{ height: 180 }}
+          timeRange={timeRange}
+          panel={SYNC_ONLY}
+        />
       </div>
 
       <div className="card chart-card" ref={c3CardRef}>

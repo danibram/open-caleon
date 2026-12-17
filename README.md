@@ -37,7 +37,7 @@ text is in Spanish.
 - Charts: temperature and setpoint per room, humidity, every device sensor and a timeline of when each relay
   was on. 6 h, 24 h, 7 d and 30 d. The thermostat's own sensors read to 0.1 but are rated ±1 °C and ±6 % RH.
 - Backups: the whole configuration as JSON (manual, or daily only when something changed), download, upload,
-  comparison with the device and restore of names and schedules.
+  comparison with the device and restore of names, schedules and per-mode setpoints.
 - Notices: the device's message log, firmware and enabled features.
 - Settings: connection mode (direct, session or SDK) and the thermostat's IP.
 
@@ -207,9 +207,38 @@ To read the menu, the server walks it as a person would on the screen. It only e
 It never presses yes/no, +/− or selections, and it does not enter Factory values, System update or Select
 network (that one starts a WiFi scan). It takes about a minute.
 
-A restore writes room names and schedules. Expert menu settings are only compared, because the device does not
+Choose room names, heating schedules, cooling schedules and per-mode setpoints independently. Setpoints
+are off by default because the device must switch modes to adjust them. Opening a room leaves the mode
+alone. Select Leer temperaturas to read missing setpoints.
+
+The web app previews the selected changes and checks the plan again before writing. If the device stops
+responding, check the event log and compare again before retrying. Confirmed changes remain in place.
+When saving a week, the editor keeps unconfirmed days available for retry.
+
+Expert menu settings are only compared, because the device does not
 allow writing them directly. They are changed step by step with +/− from Expert, and the comparison tells you
 which screens differ.
+
+## Heating analysis and offline use
+
+The home screen shows heating time and data coverage over the past six hours. Overlapping
+heating periods in different rooms count once.
+
+Open Gráficas → Análisis to compare two local days in the last week or export the last 168 hours
+as CSV with UTC timestamps. Heating time counts observed intervals with at least one open valve.
+It excludes cooling and gaps over five minutes. Earlier samples retain their temperatures and have
+no recorded room valve state. The first server start migrates SQLite in a transaction. To keep a
+rollback copy, stop the server and back up `history.sqlite` before upgrading.
+
+The suggested start time uses the current temperature and median heating rate from the last week.
+It needs two or more heating periods of at least 15 minutes with a rise of at least 0.3 °C.
+The estimate never sends commands. Enable a warning on the home screen after 30, 60, 120 or 180
+minutes of continuous heating below the same setpoint. Each browser stores its own preference.
+
+For installation and offline use, open the site once over HTTPS or localhost while connected.
+The browser saves the app and the latest reading with its timestamp, room names, temperatures,
+humidity and setpoints. Offline mode shows that reading and hides the controls until the server
+responds again. Clear the browser's site data to remove the reading.
 
 ## Home Assistant
 
@@ -310,6 +339,9 @@ cd web && pnpm install && pnpm dev
 the UI with no server and no thermostat. It answers with the captured data in `web/src/mocks`, with timestamps
 shifted to now, and rejects changes like a read-only server.
 
+Run `pnpm test` in `web/` for the calculations. To test the UI with simulated data, run
+`pnpm exec playwright install --only-shell chromium`, `pnpm build` and `pnpm test:e2e`.
+
 To bundle the UI into the binary: `cd web && pnpm build`, then `cargo build --release`.
 
 `cargo test export_types` writes the TypeScript types of the Rust structs to `web/src/api/generated/`.
@@ -333,6 +365,7 @@ notes.
 | POST | `/api/refresh` | forces a read |
 | POST | `/api/rooms/{id}` | `{"tdelta": 1}`, `{"mode": "eco"}`, `{"name": "Salón"}`, `{"season": "cooling"}`, `{"vacation": "2026-11-01 12:00"}` or `{"vacation": null}` |
 | GET | `/api/rooms/{id}/timer?type=0` | weekly schedule (0 heating, 1 cooling; id 65535 is hot water) |
+| PUT | `/api/rooms/{id}/timer?type=0` | `days` maps day indices to 48 modes each. Returns `saved`, `week` and `failure`. |
 | PUT | `/api/rooms/{id}/timer/{day}` | `{"slots": [48 modes]}`, day 0 = Monday |
 | POST | `/api/rooms/{id}/timer/{day}/copy` | `{"mask": 31}`, bit 0 = Monday |
 | POST | `/api/menu/action` | `{"id": "cal:1", "action": "goto:18"}`: an expert menu action, returns the new screen |
@@ -340,13 +373,17 @@ notes.
 | POST | `/api/menu/set` | date, time, text or timer of a screen |
 | POST | `/api/menu/open` | `{"path": ["Ajustes", "Zonas"]}`: opens the menu at that path of titles (only follows entries that open screens) |
 | GET | `/api/menu/values` | the value of every menu screen, from the latest backup |
-| GET | `/api/history?hours=24` | history per room |
+| GET | `/api/history?hours=24` | history per room. `points=1200` groups readings and `activity=true` adds valve state and season. |
 | GET | `/api/metrics?hours=24` | history of every status value |
 | GET | `/api/log` | device notices |
 | GET | `/api/events?limit=300` | what the server did, newest first: `{ts, source: web/ha/auto/server, room, text}` |
 | GET/POST | `/api/backups` | list / create a backup |
 | GET/DELETE | `/api/backups/{name}` | download / delete |
 | POST | `/api/backups/{name}/restore` | `{"apply": false}` compares; `{"apply": true}` restores; accepts `"backup": {...}` for an uploaded file |
+
+Restore accepts the boolean fields `names`, `heating`, `cooling` and `temperatures`. Only `temperatures`
+defaults to false. Pass the preview's `changes` array as `expected` with `apply: true` to check that
+the plan still matches.
 
 Room IDs start at 0. 65535 is "all rooms". After every change the server rereads the device a few times in
 the background, so valves and pump show up as soon as they react.

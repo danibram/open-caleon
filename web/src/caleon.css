@@ -1001,3 +1001,31 @@ dialog { box-shadow: var(--shadow); }
 .chart .lane-tag { font-size: 11px; }
 .chart-tip .rd-row b { font-weight: 600; }
 .chart-tip > div:last-child .rd-row b { font-weight: 500; color: var(--muted); }
+
+.restore-fields {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px 20px;
+  margin: 16px 0;
+  padding: 14px;
+  min-width: 0;
+}
+.restore-fields legend { font-weight: 600 }
+.restore-fields label { display: flex; align-items: center; gap: 6px; font-size: 14px }
+.restore-fields input { width: 18px; height: 18px; accent-color: var(--accent) }
+.thermal,.thermal-grid { display:grid; gap:16px; }
+.thermal-grid { grid-template-columns: repeat(auto-fit,minmax(min(100%,295px),1fr)); }
+.thermal .card { padding: clamp(14px,2vw,22px); min-width:0; }
+.thermal p { margin: 6px 0 0 }
+.thermal-table { display:grid; grid-template-columns: 1fr 1fr 1fr; margin:16px 0 12px; align-items:stretch; }
+.thermal-table > *, .thermal-row > * { min-width:0; padding:12px 4px; border-bottom:1px solid var(--line); display:flex; flex-direction:column; justify-content:center; overflow-wrap:anywhere; }
+.thermal-row { display:contents; }
+.thermal-row strong { color:var(--accent-ink); font-variant-numeric:tabular-nums }
+.thermal-row small,.thermal-pair span,.thermal label { color:var(--muted); font-size:13px }
+.thermal select,.thermal input { min-width:0; color:var(--ink); background:var(--soft); border:1px solid var(--line); border-radius:8px; padding:8px; font:inherit; }
+.thermal-table select { display:block; margin:0 2px; font-size:14px; align-self:center; }
+.thermal-alert { display:flex; flex-wrap:wrap; gap:10px; align-items:center; justify-content:space-between }
+.thermal-pair,.thermal-inputs { display:grid; grid-template-columns:1fr 1fr; gap:14px; margin:16px 0; }
+.thermal-pair strong,.thermal input { display:block; margin-top:4px; width:100%; font-size:16px }
+.thermal-estimate { font-size:14px; border-top:1px solid var(--line); padding-top:12px }
+@media(max-width:500px){.thermal-table {font-size:13px}.thermal-table select {font-size:12px;padding:8px 2px}.thermal-row small{font-size:11px}}

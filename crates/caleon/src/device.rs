@@ -382,10 +382,15 @@ fn timer_values(r: &Value) -> Result<Vec<u32>> {
     let list = r["timer"]
         .as_array()
         .ok_or_else(|| anyhow!("no timer in response"))?;
-    Ok(list
-        .iter()
-        .map(|t| t["value"].as_u64().unwrap_or(0) as u32)
-        .collect())
+    anyhow::ensure!(list.len() == 21, "El equipo devolvió una semana incompleta");
+    list.iter()
+        .map(|t| {
+            t["value"]
+                .as_u64()
+                .and_then(|v| u32::try_from(v).ok())
+                .ok_or_else(|| anyhow!("Franja incorrecta"))
+        })
+        .collect()
 }
 
 /// 21 uint32 -> 7 days x 48 slot names.

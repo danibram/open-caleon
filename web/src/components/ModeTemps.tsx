@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import type { Room, Snapshot } from '../api/types.ts'
 import { useApp } from '../context/AppContext.tsx'
 import { useRoomControlGuard } from '../hooks/useRoomChange.ts'
@@ -12,9 +12,6 @@ type Draft = Record<EditableMode, number | null>
 
 const MIN = 5
 const MAX = 30
-
-/** Rooms whose unknown setpoints were already asked for in this session: one visit per room. */
-const readOnce = new Set<number>()
 
 function hasModeTemps(v: unknown): v is { mode_temps: Snapshot['mode_temps'] } {
   return typeof v === 'object' && v !== null && 'mode_temps' in v
@@ -38,8 +35,6 @@ export function ModeTemps({ room, S }: { room: Room; S: Snapshot }) {
   const unknown = EDITABLE.filter((m) => current()[m] === null)
   const readOnly = !!S.read_only
   const disabled = busy !== null || readOnly || !!room.vacation
-  const needsRead = unknown.length > 0 && !readOnly && !room.vacation && !staleData && !readOnce.has(room.id)
-
   const step = (mode: EditableMode, delta: number) => {
     if (staleData) {
       blockedToast()
@@ -50,28 +45,29 @@ export function ModeTemps({ room, S }: { room: Room; S: Snapshot }) {
     setDraft({ ...values, [mode]: next })
   }
 
-  const send = async (body: Partial<Record<EditableMode, number>> & { read?: boolean }, kind: 'save' | 'read') => {
+  const send = async (
+    body: Partial<Record<EditableMode, number>> & { read?: boolean },
+    kind: 'save' | 'read',
+  ) => {
+    if (staleData) return blockedToast()
     setBusy(kind)
     try {
-      const r = await api(`/api/rooms/${room.id}/modes`, { body })
+      const r = await api(`/api/rooms/${room.id}/modes`, { body, any: true })
       if (hasModeTemps(r)) setS((prev) => (prev ? { ...prev, mode_temps: r.mode_temps } : prev))
       setDraft(null)
       rereadSoon()
-      toast(kind === 'save' ? 'Temperaturas guardadas en el termostato' : 'Temperaturas leídas del termostato')
+      toast(
+        kind === 'save'
+          ? 'Temperaturas guardadas en el termostato'
+          : 'Temperaturas leídas del termostato',
+      )
     } catch (e) {
-      toast('No se aplicó. ' + errorMessage(e), 6000)
+      rereadSoon()
+      toast(errorMessage(e), 8000)
     } finally {
       setBusy(null)
     }
   }
-
-  // opening the room reads the setpoints the thermostat has not shown yet (a 0.3 s visit of each mode)
-  useEffect(() => {
-    if (!needsRead) return
-    readOnce.add(room.id)
-    void send({ read: true }, 'read')
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [needsRead, room.id])
 
   return (
     <>
@@ -111,26 +107,38 @@ export function ModeTemps({ room, S }: { room: Room; S: Snapshot }) {
               ? 'Cambiando. El termostato pasa un momento por cada modo y vuelve al que tenía.'
               : busy === 'read'
                 ? 'Leyendo las temperaturas que faltan. El termostato pasa un momento por cada modo y vuelve al que tenía.'
-                : 'Se cambian sin tocar el modo ni el horario de la habitación.'}
+                : 'Para leer o guardar temperaturas, el equipo cambia de modo y después vuelve al inicial.'}
         </p>
         <div className="actions">
           {changed.length ? (
             <>
-              <button type="button" className="btn" disabled={busy !== null} onClick={() => setDraft(null)}>
+              <button
+                type="button"
+                className="btn"
+                disabled={busy !== null}
+                onClick={() => setDraft(null)}
+              >
                 Descartar
               </button>
               <button
                 type="button"
                 className="btn primary"
                 disabled={disabled}
-                onClick={() => void send(Object.fromEntries(changed.map((m) => [m, values[m]])), 'save')}
+                onClick={() =>
+                  void send(Object.fromEntries(changed.map((m) => [m, values[m]])), 'save')
+                }
               >
                 {busy === 'save' ? 'Guardando…' : 'Guardar'}
               </button>
             </>
-          ) : unknown.length && !busy && readOnce.has(room.id) ? (
-            <button type="button" className="btn" disabled={disabled} onClick={() => void send({ read: true }, 'read')}>
-              Volver a leer
+          ) : unknown.length > 0 && !busy && !readOnly ? (
+            <button
+              type="button"
+              className="btn"
+              disabled={disabled}
+              onClick={() => void send({ read: true }, 'read')}
+            >
+              Leer temperaturas
             </button>
           ) : null}
         </div>

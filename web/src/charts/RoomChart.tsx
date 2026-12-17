@@ -1,6 +1,7 @@
+import { useQuery } from '@tanstack/react-query'
 import { useEffect, useEffectEvent, useRef, type CSSProperties, type RefObject } from 'react'
 import type { StateSnapshot } from '../api/types.ts'
-import { drawRoomChart, type PanelOptions } from './chartData.ts'
+import { drawRoomChart, metricsQuery, roomsQuery, type PanelOptions } from './chartData.ts'
 import { unsync } from './lineChart.ts'
 
 interface RoomChartProps {
@@ -36,18 +37,34 @@ export function RoomChart({
   const legendRef = outerLegend ?? ownLegend
   // redraw for a new reading from the thermostat, not for optimistic edits of the snapshot
   const updated = state.updated
+  const { data } = useQuery(roomsQuery(hours))
+  const { data: metrics } = useQuery({
+    ...metricsQuery(hours),
+    enabled: heat || (!!onlyRoom && what === 'temp'),
+  })
 
   const draw = useEffectEvent(() => {
     const svg = svgRef.current
     const legend = legendRef.current
-    if (svg && legend) void drawRoomChart({ svg, legend, hours, state, onlyRoom, what, timeRange, panel, heat })
+    if (svg && legend && data)
+      drawRoomChart({
+        data,
+        metrics,
+        svg,
+        legend,
+        hours,
+        state,
+        onlyRoom,
+        what,
+        timeRange,
+        panel,
+        heat,
+      })
   })
 
   useEffect(() => {
     draw()
-    const id = window.setInterval(draw, 60000)
-    return () => clearInterval(id)
-  }, [hours, onlyRoom, what, updated, timeRange])
+  }, [data, metrics, hours, onlyRoom, what, updated, timeRange])
 
   useEffect(() => {
     const svg = svgRef.current
@@ -71,7 +88,13 @@ export function RoomChart({
       <div className="chart-wrap">
         <svg ref={svgRef} className={className} id={svgId} style={style} />
       </div>
-      {outerLegend ? null : <div className="legend" ref={ownLegend} id={svgId.replace(/^c(\d)$/, 'l$1').replace(/Chart$/, 'Legend')} />}
+      {outerLegend ? null : (
+        <div
+          className="legend"
+          ref={ownLegend}
+          id={svgId.replace(/^c(\d)$/, 'l$1').replace(/Chart$/, 'Legend')}
+        />
+      )}
     </>
   )
 }

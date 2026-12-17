@@ -50,6 +50,7 @@ pub async fn run() -> Result<()> {
     tracing::info!("connection mode: {}", transport.kind());
 
     let app = Arc::new(app::App {
+        queue: Default::default(),
         device: caleon::Device::new(device_id.clone(), transport),
         store: store::Store::open(&data_dir.join("history.sqlite"))?,
         weather: weather::runtime::WeatherRuntime::new(&data_dir, history)?,
@@ -88,9 +89,8 @@ pub async fn run() -> Result<()> {
         let app = app.clone();
         tokio::spawn(async move {
             loop {
-                let a = app.clone();
                 let was_down = app.snapshot.read().unwrap().error.is_some();
-                let r = tokio::task::spawn_blocking(move || a.refresh(history)).await;
+                let r = app.run_device(move |a| a.refresh(history)).await;
                 match r.map_err(anyhow::Error::from) {
                     Ok(Err(e)) | Err(e) => {
                         tracing::warn!("refresh failed: {e:#}");
@@ -133,13 +133,13 @@ pub async fn run() -> Result<()> {
         tokio::spawn(async move {
             tokio::time::sleep(Duration::from_secs(20)).await;
             loop {
-                let a = app.clone();
-                match tokio::task::spawn_blocking(move || {
-                    let n = a.create_backup("automática", true);
-                    a.prune_backups(backup_keep);
-                    n
-                })
-                .await
+                match app
+                    .run_device(move |a| {
+                        let n = a.create_backup("automática", true);
+                        a.prune_backups(backup_keep);
+                        n
+                    })
+                    .await
                 {
                     Ok(Ok(Some(name))) => {
                         app.log("auto", None, format!("Copia automática guardada ({name})"))

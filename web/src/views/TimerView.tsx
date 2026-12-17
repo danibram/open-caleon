@@ -47,7 +47,12 @@ export function TimerView() {
   const draftAt = useRef(0)
 
   const painting = useRef(false)
-  const hold = useRef<{ timer: ReturnType<typeof setTimeout>; i: number; x: number; y: number } | null>(null)
+  const hold = useRef<{
+    timer: ReturnType<typeof setTimeout>
+    i: number
+    x: number
+    y: number
+  } | null>(null)
   const lastI = useRef<number | null>(null)
   const pending = useRef(false)
   const dayEditRef = useRef<HTMLDivElement>(null)
@@ -89,9 +94,7 @@ export function TimerView() {
 
   const blocker = useBlocker(
     ({ currentLocation, nextLocation }) =>
-      dirty.size > 0 &&
-      !saving &&
-      currentLocation.pathname !== nextLocation.pathname,
+      dirty.size > 0 && !saving && currentLocation.pathname !== nextLocation.pathname,
   )
 
   useEffect(() => {
@@ -119,7 +122,15 @@ export function TimerView() {
 
   if (!S || !r) return null
 
-  const syncDirtyForDay = ({ d, days, orig }: { d: number; days: string[][]; orig: string[][] }) => {
+  const syncDirtyForDay = ({
+    d,
+    days,
+    orig,
+  }: {
+    d: number
+    days: string[][]
+    orig: string[][]
+  }) => {
     const changed = days[d].some((m, k) => m !== orig[d][k])
     setDirty((prev) => {
       const next = new Set(prev)
@@ -136,7 +147,7 @@ export function TimerView() {
 
   const paintCells = (cells: number[]) => {
     const days = daysRef.current
-    if (!days || !original || !brush) return
+    if (saving || !days || !original || !brush) return
     const todo = cells.filter((i) => days[day]![i] !== brush)
     if (!todo.length) return
     if (!dirty.size && !pending.current) draftAt.current = Date.now()
@@ -150,7 +161,11 @@ export function TimerView() {
 
   const paintAt = (i: number) => {
     const cells = [i]
-    if (lastI.current !== null && (i - lastI.current) % 2 === 0 && Math.abs(i - lastI.current) > 2) {
+    if (
+      lastI.current !== null &&
+      (i - lastI.current) % 2 === 0 &&
+      Math.abs(i - lastI.current) > 2
+    ) {
       const [a, b] = i > lastI.current ? [lastI.current, i] : [i, lastI.current]
       for (let k = a + 2; k < b; k += 2) cells.push(k)
     }
@@ -231,25 +246,30 @@ export function TimerView() {
     if (!week || !local || !original) return
     setSaving(true)
     try {
-      let w = week
-      let orig = original
-      for (const d of [...dirty].sort((a, b) => a - b)) {
-        w = await api<TimerWeek>(`/api/rooms/${id}/timer/${d}?type=${type}`, {
-          method: 'PUT',
-          body: { slots: local[d] },
-        })
-        const saved = w.days[d]!.slice()
-        orig = orig.map((row, k) => (k === d ? saved : row))
-        setOriginal(orig)
-        setDirty((prev) => {
-          const next = new Set(prev)
-          next.delete(d)
-          return next
+      const days = Object.fromEntries([...dirty].map((d) => [d, local[d]]))
+      const result = await api<{ saved: number[]; week: TimerWeek | null; failure: string | null }>(
+        `/api/rooms/${id}/timer?type=${type}`,
+        { method: 'PUT', body: { days }, any: true },
+      )
+      const pending = new Set([...dirty].filter((d) => !result.saved.includes(d)))
+      if (result.week) {
+        const confirmed = result.week.days
+        setOriginal(structuredClone(confirmed))
+        setWeek({
+          ...result.week,
+          days: confirmed.map((row, d) => (pending.has(d) ? local[d]! : row)),
         })
       }
-      setWeek(w)
-      toast('Horario guardado en el termostato')
+      setDirty(pending)
       rereadSoon()
+      if (result.failure) {
+        toast(
+          `Días guardados: ${result.saved.length}. Pendientes: ${pending.size}. ${result.failure}`,
+          9000,
+        )
+      } else {
+        toast('Horario guardado en el termostato')
+      }
     } catch (e) {
       toast('No se pudo guardar: ' + errorMessage(e), 6000)
     }
@@ -257,7 +277,7 @@ export function TimerView() {
   }
 
   const copy = async (what: string) => {
-    if (!week) return
+    if (!week || saving) return
     if (dirty.size) {
       toast('Guarda o descarta los cambios antes de copiar')
       return
@@ -269,6 +289,7 @@ export function TimerView() {
       )
     )
       return
+    setSaving(true)
     try {
       const w = await api<TimerWeek>(`/api/rooms/${id}/timer/${day}/copy?type=${type}`, {
         body: { mask },
@@ -280,6 +301,8 @@ export function TimerView() {
       rereadSoon()
     } catch (e) {
       toast('No se pudo copiar: ' + errorMessage(e), 6000)
+    } finally {
+      setSaving(false)
     }
   }
 
@@ -306,8 +329,7 @@ export function TimerView() {
   const slots = week.days[day]!
   const segs = segments(slots)
   const ns = nowSlotIdx()
-  const showTypeSeg =
-    !isSys && (S.features?.season_menu || r.season === 'cooling')
+  const showTypeSeg = !isSys && (S.features?.season_menu || r.season === 'cooling')
   const coarse = matchMedia('(any-pointer: coarse)').matches
 
   return (
@@ -319,10 +341,12 @@ export function TimerView() {
           <div className="seg" id="tType">
             <button
               type="button"
+              disabled={saving || type === 0}
               data-t="0"
               className={type === 0 ? 'active' : ''}
               onClick={() => {
                 if (dirty.size && !confirm('Hay cambios sin guardar. ¿Descartarlos?')) return
+                setWeek(null)
                 setType(0)
               }}
             >
@@ -330,10 +354,12 @@ export function TimerView() {
             </button>
             <button
               type="button"
+              disabled={saving || type === 1}
               data-t="1"
               className={type === 1 ? 'active' : ''}
               onClick={() => {
                 if (dirty.size && !confirm('Hay cambios sin guardar. ¿Descartarlos?')) return
+                setWeek(null)
                 setType(1)
               }}
             >
@@ -407,7 +433,7 @@ export function TimerView() {
                   <span>
                     {dirty.size === 1 ? '1 día cambiado' : `${dirty.size} días cambiados`}
                   </span>
-                  <button type="button" className="btn" onClick={reset}>
+                  <button type="button" className="btn" disabled={saving} onClick={reset}>
                     Descartar
                   </button>
                   <button
@@ -436,12 +462,10 @@ export function TimerView() {
                       className="chip"
                       id="toNow"
                       onClick={() =>
-                        document
-                          .querySelector('.cell.is-now')
-                          ?.scrollIntoView({
-                            behavior: reduceMotion() ? 'auto' : 'smooth',
-                            block: 'center',
-                          })
+                        document.querySelector('.cell.is-now')?.scrollIntoView({
+                          behavior: reduceMotion() ? 'auto' : 'smooth',
+                          block: 'center',
+                        })
                       }
                     >
                       Ir a ahora
@@ -499,7 +523,12 @@ export function TimerView() {
           <div className="daysum card">
             <div className="spread">
               <b>{DAYS[day]}</b>
-              <button type="button" className="link-more" id="copyBtn" onClick={() => setCopyOpen((o) => !o)}>
+              <button
+                type="button"
+                className="link-more"
+                id="copyBtn"
+                onClick={() => setCopyOpen((o) => !o)}
+              >
                 Copiar a… <Icon name="chevron" className="mini" />
               </button>
             </div>

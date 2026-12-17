@@ -56,6 +56,7 @@ async fn main() -> Result<()> {
         }
     }
     let app = Arc::new(App {
+        queue: Default::default(),
         device: Device::new("local-weather-fixture".into(), Arc::new(NoDevice)),
         store,
         weather: WeatherRuntime::new(&dir, history)?,
