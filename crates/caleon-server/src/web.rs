@@ -235,7 +235,9 @@ fn spa_index() -> Response {
 }
 
 fn asset_mime(path: &str) -> &'static str {
-    if path.ends_with(".js") {
+    if path.ends_with(".html") {
+        "text/html; charset=utf-8"
+    } else if path.ends_with(".js") {
         "application/javascript"
     } else if path.ends_with(".css") {
         "text/css"

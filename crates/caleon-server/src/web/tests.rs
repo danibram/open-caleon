@@ -306,3 +306,8 @@ fn migration_keeps_newest_values_across_both_sources() {
         assert_eq!(store.history(0, 1, true).unwrap()["0"][0][5], Value::Null);
     }
 }
+
+#[test]
+fn cached_index_opens_as_a_page() {
+    assert_eq!(asset_mime("index.html"), "text/html; charset=utf-8");
+}

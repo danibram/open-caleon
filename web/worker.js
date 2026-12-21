@@ -20,7 +20,7 @@ self.addEventListener('fetch', (event) => {
   const request = event.request
   const url = new URL(request.url)
   if (request.method !== 'GET' || url.origin !== self.location.origin) return
-  const path = url.pathname === '/' ? '/index.html' : url.pathname
+  const path = url.pathname === '/index.html' ? '/' : url.pathname
   if (!files.includes(path)) return
   event.respondWith(
     caches.open(cacheName).then(async (cache) => (await cache.match(path)) ?? fetch(request)),

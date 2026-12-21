@@ -20,5 +20,5 @@ writeFileSync(
   'dist/sw.js',
   worker
     .replace("'CACHE_VERSION'", JSON.stringify(cache))
-    .replace("'BUILD_ASSETS'", JSON.stringify(files.map((file) => '/' + file))),
+    .replace("'BUILD_ASSETS'", JSON.stringify(files.map((file) => (file === 'index.html' ? '/' : '/' + file)))),
 )
