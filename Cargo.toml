@@ -3,7 +3,7 @@ members = ["crates/caleon", "crates/caleon-server"]
 resolver = "2"
 
 [workspace.package]
-version = "0.1.7"
+version = "0.1.8"
 edition = "2021"
 license = "MIT"
 authors = ["Daniel Biedma <info@dbr.io>"]
@@ -20,3 +20,7 @@ ts-rs = "10"
 [profile.release]
 strip = true
 lto = "thin"
+
+[profile.dev]
+# On macOS, unpacked debuginfo leaves .o files in target/debug/deps that cargo never removes (60+ GB). No debuginfo, no leftovers.
+debug = false

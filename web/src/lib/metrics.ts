@@ -1,5 +1,5 @@
 import type { StateSnapshot } from '../api/types.ts'
-import { roomTitle, sensorRoom, zoneRooms } from './rooms.ts'
+import { roomTitle, sensorRoom } from './rooms.ts'
 
 /** The device an input or output belongs to: "116.1" is sensor 1 of CAN device 116 (the °CALEONbox);
  *  a bare "1" is the thermostat's own sensor. */
@@ -36,16 +36,12 @@ export function metricName(
   }
   if (group.startsWith('Bomba circuito'))
     return (
-      { 'Ida nominal': 'Impulsión objetivo', Ida: 'Impulsión', Modo: 'Bomba del circuito' }[label] ||
+      { 'Ida nominal': 'Impulsión objetivo', Ida: 'Impulsión', Modo: 'Bomba de calefacción' }[label] ||
       label
     )
   if (group === 'Salidas') {
-    const z = /Zona ([A-Z])$/.exec(label)
-    if (z) {
-      const r = zoneRooms(state)[z[1]]
-      return r ? `${roomTitle(r)} · zona ${z[1]}` : null
-    }
-    if (/Bomba circuito/.test(label)) return 'Bomba del circuito'
+    if (/Zona [A-Z]$/.test(label)) return null
+    if (/Bomba circuito/.test(label)) return 'Bomba de calefacción'
     if (/Demanda de energía/.test(label)) return 'Demanda a la caldera'
   }
   return label

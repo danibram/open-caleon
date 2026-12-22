@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 #[derive(Deserialize)]
 pub(super) struct WeekEdit {
     days: BTreeMap<u8, Vec<String>>,
+    expected: Option<Vec<Vec<String>>>,
 }
 
 pub(super) async fn save_week(
@@ -29,6 +30,15 @@ pub(super) async fn save_week(
         .collect::<anyhow::Result<Vec<_>>>()
         .map_err(|e| bad(e.to_string()))?;
     let result = command(&app, move |a| {
+        if let Some(expected) = input.expected {
+            let current = a.device.room_timer(id, t, None)?;
+            if !matches_week(&current, &expected, modes) {
+                return Ok(json!({
+                    "saved": [], "week": null,
+                    "failure": "El horario ha cambiado. Descarta el borrador y vuelve a planificar."
+                }));
+            }
+        }
         let mut saved = vec![];
         let mut week = None;
         let mut error = None;
@@ -64,4 +74,24 @@ pub(super) async fn save_week(
     .await?;
     reread_later(&app, None, true);
     Ok(Json(result))
+}
+
+fn matches_week(current: &[u32], expected: &[Vec<String>], modes: &[&str]) -> bool {
+    current.len() == 21 && device::decode_week(current, modes) == expected
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_changed_or_partial_week_before_writing() {
+        let modes = device::timer_modes(0);
+        let mut current = [0; 21];
+        let expected = device::decode_week(&current, modes);
+        assert!(matches_week(&current, &expected, modes));
+        assert!(!matches_week(&current[..20], &expected, modes));
+        current[20] = 1 << 30;
+        assert!(!matches_week(&current, &expected, modes));
+    }
 }

@@ -131,7 +131,7 @@ export function WeatherSettings() {
         <div className="spread">
           <div>
             <b>Comparar con el exterior</b>
-            <p className="muted small">Relaciona las temperaturas de casa con las de tu zona.</p>
+            <p className="muted small">Relaciona las temperaturas de casa con la temperatura exterior.</p>
           </div>
           <button
             type="button"

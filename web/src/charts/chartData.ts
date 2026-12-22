@@ -14,7 +14,7 @@ import {
 /** options passed through to lineChart for a chart stacked with others */
 export type PanelOptions = Pick<
   LineChartArgs,
-  'sync' | 'label' | 'showTime' | 'axis' | 'laneNames'
+  'sync' | 'label' | 'showTime' | 'axis' | 'laneNames' | 'domain'
 > & {
   readout?: RefObject<HTMLDivElement | null>
   floating?: RefObject<HTMLDivElement | null>
@@ -99,6 +99,7 @@ export function drawRoomChart({
   timeRange,
   panel,
   heat = false,
+  strip = false,
 }: {
   data: HistoryResponse
   metrics?: MetricsResponse
@@ -112,6 +113,8 @@ export function drawRoomChart({
   panel?: PanelOptions
   /** attach each room's valve states, so the readout can say which rooms are heating */
   heat?: boolean
+  /** one room of a stack: its target goes with it in the readout and shades the plot */
+  strip?: boolean
 }): void {
   const pal = palette(),
     series: ChartSeries[] = []
@@ -155,17 +158,19 @@ export function drawRoomChart({
     }
     series.push(main)
     // the stored target, not today's mode: a room switched off now still shows the target it had
-    if (r && (onlyRoom === null || modeOf(r) !== 'off') && rows.some((x) => x[3] !== null)) {
+    const paired = onlyRoom === null || strip
+    if (r && (paired || modeOf(r) !== 'off') && rows.some((x) => x[3] !== null)) {
       const tset: ChartSeries = {
-        name: onlyRoom === null ? name + ' · objetivo' : 'Objetivo',
+        name: paired ? name + ' · objetivo' : 'Objetivo',
         color: c,
         dashed: true,
         step: true,
-        noLegend: onlyRoom === null,
+        noLegend: paired,
+        fill: strip ? `color-mix(in oklch, ${c} 13%, transparent)` : undefined,
         points: rows.map((x): MetricPoint => [x[0], x[3]]),
         current: live(r.tset),
       }
-      if (onlyRoom === null) {
+      if (paired) {
         main.twins = [tset]
         tset.twinOf = main
       }

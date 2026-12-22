@@ -32,6 +32,7 @@ export function RangeSeg({ id, ranges, current, state, onChange }: RangeSegProps
           type="button"
           data-h={h}
           className={h === current ? 'active' : ''}
+          aria-pressed={h === current}
           disabled={!ok(h, i)}
           title={!ok(h, i) ? `Aún no hay ${RANGE_LABELS[h]} de datos` : undefined}
           onClick={() => {

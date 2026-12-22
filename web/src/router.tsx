@@ -42,6 +42,19 @@ export const router = createHashRouter([
           </StateGate>
         ),
       },
+      {
+        path: 'wall',
+        lazy: async () => {
+          const { default: WallView } = await import('./views/WallView.tsx')
+          return {
+            element: (
+              <StateGate>
+                <WallView />
+              </StateGate>
+            ),
+          }
+        },
+      },
       { path: 'status', element: <StatusView /> },
       {
         path: 'charts',
@@ -65,4 +78,3 @@ export const router = createHashRouter([
     ],
   },
 ])
-

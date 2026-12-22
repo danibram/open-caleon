@@ -1,0 +1,141 @@
+.eff, .wall-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:16px }
+.eff .card, .wall-grid .card { margin:0; min-width:0 }
+.eff-summary,.eff-plan,.eff-cost { grid-column:1/-1 }
+.eff p,.simulation p,.circuit-log p { margin:8px 0; line-height:1.55 }
+.eff-hero,.wall-temp { font-size:clamp(36px,5vw,54px); font-weight:600; letter-spacing:-.05em; margin-top:12px; font-variant-numeric:tabular-nums }
+.eff-kpis { display:grid; grid-template-columns:repeat(3,1fr); gap:8px; border-block:1px solid var(--line); padding-block:16px; margin-block:14px }
+.eff-kpis strong { display:block; font-size:clamp(16px,2.4vw,25px); letter-spacing:-.03em }
+.eff-kpis small,.eff-result small,.eff-calendar small,.sim-line small,.wall-head span,.wall p { color:var(--muted) }
+.eff-calendar { display:grid; grid-template-columns:repeat(7,1fr); text-align:center; gap:5px; margin:16px 0 10px }
+.eff-calendar button { border:0; border-radius:7px; color:var(--ink); min-height:38px; background:repeating-linear-gradient(135deg,var(--soft) 0 5px,var(--line) 5px 6px); cursor:pointer; font:500 13px var(--mono) }
+.eff-calendar button[aria-pressed=true],.eff-calendar button:hover { outline:2px solid var(--ink); outline-offset:1px }
+.eff-advice { background:var(--soft); border-radius:10px; padding:14px; margin:16px 0 0; font-size:14px }
+.eff-advice :last-child { margin-bottom:0 }
+.eff-advice a { color:var(--accent-ink); text-decoration:underline }
+.eff-fields { display:flex; flex-wrap:wrap; gap:14px; align-items:end; margin:16px 0 }
+.eff-fields label { display:grid; gap:6px; flex:1 1 152px; min-width:0; font-size:14px }
+.eff-fields :is(input,select) { width:100%; min-width:0; border:1px solid var(--line); border-radius:9px; color:var(--ink); background:var(--card); padding:10px; font:inherit; min-height:44px }
+.eff-fields output { font-size:24px; font-weight:600 }
+.eff-opt { font-size:14px; cursor:pointer }
+.eff-opt input { accent-color:var(--accent) }
+.eff-result { display:grid; gap:6px; padding:12px 0; border-top:1px solid var(--line) }
+.eff summary,.simulation summary { font-weight:600; cursor:pointer }
+.simulation { margin-bottom:16px }
+.simulation table { width:100%; text-align:left; font-size:14px; border-collapse:collapse; font-variant-numeric:tabular-nums }
+.simulation :is(th,td) { border-bottom:1px solid var(--line); padding:10px 4px }
+.sim-day { margin-top:12px; display:grid; gap:6px }
+.sim-line { display:grid; grid-template-columns:80px 1fr; align-items:center }
+.circuit-log summary { cursor:pointer; font-size:14px; font-weight:550; margin-top:12px }
+.circuit-log ol { padding:0; max-height:310px; overflow:auto }
+.circuit-log li { display:grid; grid-template-columns:auto 8px 1fr auto; align-items:center; gap:12px; padding:12px 0; font-size:14px; border-bottom:1px solid var(--line) }
+.circuit-log time { font:13px var(--mono); color:var(--muted) }
+.circuit-log i { border-radius:50%; background:var(--off); width:8px; height:8px }
+.circuit-log i[data-on=true] { background:var(--accent) }
+body:has(.wall) :is(header,.tabbar) { display:none }
+.wall-head strong { font:600 36px var(--mono) }
+.wall-head span { margin-right:auto }
+.wall p { margin:12px 0 }
+.wall fieldset { border:0; margin:0; padding:0; min-width:0 }
+.wall fieldset:disabled { opacity:.64 }
+.wall-temp svg { width:32px; height:32px; color:var(--accent); margin-left:12px }
+.wall :is(.modes button,.round,.btn) { min-height:48px }
+.wall .round { width:52px; height:52px }
+@media(max-width:720px) {
+ .eff,.wall-grid { grid-template-columns:minmax(0,1fr) }
+ .eff-head .seg { display:flex; width:100% }
+ .eff-head .seg button { padding:10px 5px; flex:1 }
+ .eff-fields label { font-size:16px }
+ .simulation table { font-size:12px }
+ .circuit-branches { grid-template-columns:repeat(auto-fit,minmax(min(82px,100%),1fr)); gap:6px }
+ .circuit-branches a { font-size:12px }
+}
+.chart-filters { display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap }
+.chart-filters { margin:0 0 16px }
+.chart-filters select,.thermal-alert select,.room-table input { border:1px solid var(--line); padding:10px 12px; border-radius:10px; font:inherit; font-size:14px; background:var(--card); color:var(--ink); min-width:0; max-width:100% }
+.chart-filters select { width:min(340px,100%); font-weight:550 }
+.chart-filters button,.eff-head button { min-height:36px }
+.room-picker { display:flex; gap:6px; width:min(440px,100%) }
+.chart-filters .room-picker select { flex:1; width:auto }
+.chart-filters .room-picker button { flex:0 0 44px; min-height:44px; padding:0; justify-content:center; font-size:22px; line-height:1 }
+.eff > * { grid-column:1/-1 }
+.summary-grid,.compare-grid { display:grid; grid-template-columns: minmax(0,2fr) minmax(0,3fr); gap:28px; align-items:center }
+.summary-grid .eff-kpis { border:0; margin:0; padding:0 }
+.summary-grid .eff-kpis div { border-left:1px solid var(--line); padding-left:clamp(10px,2vw,24px) }
+.summary-grid .eff-hero { font-size:clamp(32px,4vw,48px); margin:4px 0 }
+.summary-grid .eff-kpis strong { margin-top:5px }
+.compare-grid { align-items:start }
+.compare-rooms { margin-top:16px; max-height:330px; overflow:auto }
+.eff table { width:100%; table-layout:fixed; border-collapse:collapse; font-variant-numeric:tabular-nums; font-size:14px }
+.eff :is(td,th) { text-align:right; border-bottom:1px solid var(--line); padding:10px 6px; overflow-wrap:anywhere }
+.eff th:first-child { width:31%; text-align:left }
+.eff th button { background:none; color:inherit; border:0; font:inherit; text-align:inherit; padding:0; cursor:pointer; width:100%; min-height:36px }
+.eff th button:hover,.eff th[aria-sort=ascending],.eff th[aria-sort=descending] {color:var(--accent-ink)}
+.room-table .room-line th { padding-block:4px }
+.eff .room-line > * { border-bottom:0; padding-bottom:0 }
+.eff .room-tip td { text-align:left; padding:0 6px 14px; font-size:13px; color:var(--muted) }
+.eff .room-tip td[data-trial=true] { color:var(--accent-ink); font-weight:600 }
+.eff .room-tip:last-child td { border-bottom:0 }
+.eff .room-tip > * { border-top:0 }
+.eff .room-line button { color:var(--ink) }
+.eff .comfort-grid { margin-top:0 }
+.eff .room-line button span { color:var(--muted) }
+.eff .room-report { margin-top:18px }
+.eff .info-fold details[open] > summary { margin-bottom:14px }
+.room-table thead th { font-size:13px; font-weight:550; color:var(--muted); padding-block:2px }
+.room-table td:nth-child(2) { font-weight:600 }
+@media(max-width:760px) {
+ .chart-filters { display:grid; grid-template-columns:minmax(0,1fr); gap:10px }
+ .chart-filters select,.room-table input { width:100%; font-size:16px }
+ .chart-filters .seg button { flex:1; padding-inline:4px }
+ .room-picker { width:100% }
+ .chart-filters .seg { width:100%; display:flex }
+ .eff-head .seg button { font-size:12px; padding-inline:3px }
+ .summary-grid,.compare-grid { grid-template-columns:minmax(0,1fr); gap:16px }
+ .summary-grid .eff-kpis div:first-child { border:0; padding-left:0 }
+ .summary-grid .eff-kpis strong { font-size:16px }
+ .eff .room-table { padding-inline:12px }
+ .eff .room-table :is(td,th) { padding-inline:2px; font-size:12px }
+ .eff .room-table thead th { font-size:11px }
+ .eff .room-table th:first-child { width:29% }
+ .eff .room-table th button { min-height:42px }
+ .eff .room-table .room-line th button { line-height:1.35 }
+ .compare .eff-fields label { flex-basis:108px; font-size:13px }
+ .compare .eff-fields select { padding:6px; font-size:14px }
+ .compare-rooms table { font-size:12px }
+ .compare-rooms :is(td,th) { padding-inline:2px }
+}
+@media(max-width:540px) {
+ .eff-summary .spread h3 { font-size:16px }
+ .eff-summary .spread .btn { font-size:12px; padding:8px }
+ .eff-summary .eff-kpis strong { font-size:14px; letter-spacing:-.04em }
+ .eff-summary .eff-kpis { grid-template-columns:.75fr 1.1fr 1.15fr; gap:4px }
+ .summary-grid .eff-kpis div { padding-left:6px }
+ .eff-summary .muted.small { font-size:12px }
+}
+.usage-summary { display:flex; flex-wrap:wrap; gap:10px; align-items:center; justify-content:space-between; margin-top:12px; line-height:1.55 }
+.usage-summary .btn { font-size:14px; min-height:40px }
+.usage-form .eff-fields { display:grid; grid-template-columns:repeat(6,minmax(0,1fr)); gap:14px }
+.usage-form .eff-fields label { grid-column:span 2 }
+.usage-form .eff-fields label:nth-child(n+4) { grid-column:span 3 }
+.usage-days { display:grid; grid-template-columns:repeat(7,minmax(0,1fr)); gap:4px }
+.usage-days button { padding-inline:0 }
+.usage-actions { display:flex; flex-wrap:wrap; gap:8px; align-items:center }
+.usage-actions .btn:not(.primary) { font-size:13px; font-weight:500; color:var(--muted); background:none; padding:4px 0; border:0 }
+.usage-result { border-top:1px solid var(--line); margin-top:16px; padding-top:20px }
+.usage-result h3 { font-size:clamp(21px,3vw,27px); letter-spacing:-.6px; line-height:1.2 }
+.proposal-bars { display:grid;gap:14px;margin:20px 0;font-size:14px;font-variant-numeric:tabular-nums }
+.proposal-bars b { text-align:right }
+.plan-track { background:var(--soft);border-radius:4px;height:12px;margin-top:5px }
+.plan-track div { height:100%;background:var(--muted);border-radius:4px }
+.proposal-bars > div:last-child .plan-track div { background:var(--accent) }
+.proposal details,.plan-extra,.plan-main,.compare > .info-fold { font-size:14px }
+.proposal details { margin-top:16px;color:var(--muted) }
+.proposal .btn { min-height:44px }
+.plan-extra .eff-plan { padding:18px 0 0; border:0; box-shadow:none }
+@media(max-width:580px){
+ .usage-form .eff-fields { grid-template-columns:repeat(2,minmax(0,1fr));gap:10px }
+ .usage-form .eff-fields label:nth-child(n) { grid-column:span 2 }
+ .usage-form .eff-fields label:nth-child(2),.usage-form .eff-fields label:nth-child(3){ grid-column:span 1 }
+ .proposal .btn,.usage-actions .primary { width:100% }
+ .proposal-bars { font-size:13px }
+}

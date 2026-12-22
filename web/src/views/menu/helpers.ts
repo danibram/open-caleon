@@ -3,7 +3,7 @@ import { es as esFormat } from '../../lib/format'
 
 export { esFormat as es }
 import type { IconName } from '../../lib/iconPaths'
-import { roomTitle, sensorRoom, typeLabel, zoneRooms } from '../../lib/rooms'
+import { roomTitle, sensorRoom, typeLabel } from '../../lib/rooms'
 import type { Snapshot } from '../../context/AppContext'
 
 export const PRETTY: Record<string, string> = {
@@ -18,7 +18,7 @@ export const PRETTY: Record<string, string> = {
   'Día V/I': 'Cambio verano/invierno (normal)',
   'Eco V/I': 'Cambio verano/invierno (eco)',
   'Funciones °Cbox': 'Funciones de la centralita',
-  'Circ.Calefacción': 'Circuito de calefacción',
+  'Circ.Calefacción': 'Calefacción',
   'Conmut. estacional 2': 'Conmutación estacional 2',
   'Estacional estacional': 'Señal estacional',
   Experto: 'Experto',
@@ -57,7 +57,6 @@ export const MENU_ICON: Record<string, IconName> = {
   'Valores de servicio': 'pulse',
   'Bloqueo de menú': 'lock',
   'Valores fábrica': 'warn',
-  Zonas: 'zone',
   WiFi: 'wifi',
   Habitaciones: 'home',
   'Gestión de dispositivos': 'chip',
@@ -94,7 +93,7 @@ export const INFO_HEAD: Record<string, string> = {
   Salidas: 'Relés',
   'Privat CAN': 'Red interna (CAN)',
   'Fecha y hora': 'Fecha y hora',
-  'Bomba circuito 116.1': 'Bomba del circuito',
+  'Bomba circuito 116.1': 'Bomba de calefacción',
 }
 
 export function infoLabel({
@@ -106,7 +105,6 @@ export function infoLabel({
   value: string
   S: Snapshot | null
 }): [string, string] {
-  const zr = zoneRooms(S)
   let l = label
   let v = value
   const sr = sensorRoom(l, S)
@@ -120,10 +118,7 @@ export function infoLabel({
   else if (/^V$/.test(l)) l = 'Versión'
   else if (/^\d+\.N\d+$/.test(l)) l = `Entrada auxiliar ${l.split('.')[1]}`
   else {
-    const z = /^\d+\.([A-Z]) Zona ([A-Z])$/.exec(l)
-    if (z)
-      l = `Zona ${z[2]}${zr[z[2]] ? ' · ' + roomTitle(zr[z[2]]) : ' · sin habitación'}`
-    else if (/^\d+\.[A-Z0-9]+ --$/.test(l))
+    if (/^\d+\.[A-Z0-9]+ --$/.test(l))
       l = `Salida ${l.split(' ')[0].split('.')[1]} · sin uso`
     else l = l.replace(/^\d+\.[A-Z] /, '')
   }
@@ -147,14 +142,13 @@ export const fmtIsoDate = (t: string) =>
 export const MENU_HELP: Record<string, string> = {
   Idioma: 'Idioma de la pantalla del termostato',
   'Fecha & Hora': 'Reloj del equipo y cambio de hora',
-  Ajustes: 'Dispositivos, habitaciones, zonas y WiFi',
+  Ajustes: 'Dispositivos, habitaciones y WiFi',
   'Valores de servicio': 'Estado, avisos y comunicaciones',
   'Bloqueo de menú': 'Proteger los ajustes con contraseña',
   'Valores fábrica': 'Volver a la configuración original',
   'Gestión de dispositivos': 'Termostatos y centralitas emparejados',
   Habitaciones: 'Añadir o editar habitaciones',
   'Funciones °Cbox': 'Qué hace cada salida de la centralita',
-  Zonas: 'Qué habitación controla cada zona',
   WiFi: 'Red, acceso y sensor WiFi',
   'Día V/I': 'Temperatura de cambio entre verano e invierno en modo normal',
   'Eco V/I': 'Temperatura de cambio entre verano e invierno en modo eco',
@@ -169,7 +163,7 @@ export const MENU_HELP: Record<string, string> = {
     'Menú completo o solo la temperatura. Para volver al completo, mantén pulsada la esquina superior derecha de la pantalla 5 segundos',
   Luminosidad: 'Brillo de la pantalla',
   Pantalla: 'Brillo de la pantalla',
-  Histéresis: 'Margen alrededor de la temperatura objetivo antes de encender o apagar la zona',
+  Histéresis: 'Margen alrededor de la temperatura objetivo antes de encender o apagar la calefacción',
   'Control de acceso': 'Correos que pueden conectarse desde la app, hasta cinco',
   'Sincronización horaria': 'Pone en hora el reloj desde la red; sin corriente el reloj aguanta 24 horas',
   'Hora de verano': 'Cambio automático entre horario de verano e invierno',

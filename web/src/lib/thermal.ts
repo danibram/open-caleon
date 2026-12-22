@@ -84,6 +84,36 @@ export function rate(rows: Reading[], heating: boolean) {
   return rates.length < 2 ? null : (rates[i] + rates[Math.floor((rates.length - 1) / 2)]) / 2
 }
 
+/** Median seconds of heating per degree gained, over cycles seen from start to end. The gain runs up
+ *  to the warmest reading in the two hours after the heating stops, because the heat already in the
+ *  floor keeps arriving. */
+export function heatPerDegree(rows: Reading[]) {
+  const usable = (r: Reading, on: boolean, prev?: Reading) =>
+    r[5] === on && r[6] !== 'cooling' && r[1] !== null && (!prev || r[0] - prev[0] <= maxGap)
+  const costs: number[] = []
+  for (let i = 1; i < rows.length; i++) {
+    const before = rows[i - 1]
+    if (!usable(before, false) || !usable(rows[i], true, before)) continue
+    const start = rows[i][0]
+    while (i + 1 < rows.length && usable(rows[i + 1], true, rows[i])) i++
+    const stop = rows[i + 1]
+    if (!stop || !usable(stop, false, rows[i])) continue
+    let peak = stop[1]!
+    let last = stop
+    for (let j = i + 2; j < rows.length; j++) {
+      if (!usable(rows[j], false, last) || rows[j][0] - stop[0] > 7200) break
+      last = rows[j]
+      peak = Math.max(peak, last[1]!)
+    }
+    const seconds = stop[0] - start
+    const gain = peak - before[1]!
+    if (seconds >= 900 && last[0] - stop[0] >= 900 && gain >= 0.3) costs.push(seconds / gain)
+  }
+  costs.sort((a, b) => a - b)
+  const mid = Math.floor(costs.length / 2)
+  return costs.length < 2 ? null : (costs[mid] + costs[Math.floor((costs.length - 1) / 2)]) / 2
+}
+
 export function belowTarget(rows: Reading[], minutes: number, now: number) {
   const last = rows.at(-1)
   if (!last || minutes <= 0 || now - last[0] > maxGap || last[0] > now) return false
@@ -105,30 +135,6 @@ export function belowTarget(rows: Reading[], minutes: number, now: number) {
     next = ts
   }
   return false
-}
-
-export function startTime(
-  time: string,
-  current: number | null,
-  target: number,
-  speed: number | null,
-  now: Date,
-) {
-  if (
-    current === null ||
-    !speed ||
-    !Number.isFinite(target) ||
-    target < 5 ||
-    target > 30 ||
-    !/^\d\d:\d\d$/.test(time)
-  )
-    return null
-  const [h, m] = time.split(':').map(Number)
-  const goal = new Date(now)
-  goal.setHours(h, m, 0, 0)
-  if (goal <= now) goal.setDate(goal.getDate() + 1)
-  const minutes = Math.ceil((Math.max(0, target - current) / speed) * 60)
-  return { minutes, when: new Date(goal.getTime() - minutes * 60000) }
 }
 
 export function csv(data: Readings) {

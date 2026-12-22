@@ -21,21 +21,17 @@ text is in Spanish.
 <p align="center"><img src="docs/screenshots/desktop.png" width="720" alt="Home on a desktop"></p>
 
 - Home: rooms with temperature, humidity, setpoint (+/−), mode (Off, Normal, Eco, Comfort, with the Comfort
-  countdown) and the global control for all rooms. Shows "Heating" when the relay of that room's zone is on.
+  countdown) and the global control for all rooms. Shows "Heating" when heating is active in that room.
 - Room: schedules, holidays (start and end), season change when the device allows it, name, notices, expert
   menu, status and its history. The setpoint of each mode (Normal, Eco, Comfort) is edited in one place: the
   thermostat only keeps one setpoint per mode and only moves the active one, so the server visits each mode
   for a moment and comes back to the mode the room had.
 - Schedules: all 7 days in half-hour slots for heating and cooling, painted with the mouse or a finger, plus
   "copy to next day / Monday-Friday / Saturday-Sunday / Monday-Sunday".
-- Expert: the device's whole menu (language, date and time, devices, rooms, °Cbox functions, zones, WiFi,
-  service values, lock, factory values...). It is the same remote menu the app draws. The °CALEON sends each
-  screen and the web renders it.
-- Status: inputs (1-Wire sensors, humidity, PWM), outputs (pump and zone relays, with the room each zone heats)
-  and the circuit pump. Inputs and outputs are named after the CAN device they belong to (°CALEONbox or the
-  thermostat itself).
-- Charts: temperature and setpoint per room, humidity, every device sensor and a timeline of when each relay
-  was on. 6 h, 24 h, 7 d and 30 d. The thermostat's own sensors read to 0.1 but are rated ±1 °C and ±6 % RH.
+- Expert shows device settings such as language, date and time, devices, rooms and WiFi.
+- Installation shows boiler demand, pump and room activity, and changes over the last 24 hours.
+- Charts show temperature, setpoint, humidity and heating activity by room for the past 6 hours, 24 hours,
+  7 days or 30 days. The thermostat's own sensors read to 0.1 but are rated ±1 °C and ±6 % RH.
 - Backups: the whole configuration as JSON (manual, or daily only when something changed), download, upload,
   comparison with the device and restore of names, schedules and per-mode setpoints.
 - Notices: the device's message log, firmware and enabled features.
@@ -224,15 +220,33 @@ which screens differ.
 The home screen shows heating time and data coverage over the past six hours. Overlapping
 heating periods in different rooms count once.
 
-Open Gráficas → Análisis to compare two local days in the last week or export the last 168 hours
-as CSV with UTC timestamps. Heating time counts observed intervals with at least one open valve.
+In **Gráficas**, choose a period and either the whole house or a room. The URL keeps both filters.
+**Evolución** plots readings and outputs. **Calefacción** shows how long the house has been heating and what to
+try next. The room list puts one suggestion under each name, based on the last 30 days whatever the period on
+screen. Select a room to see its temperature, the reasons and the scheduling tools. You can also compare two local
+days or export the selection as CSV with UTC timestamps.
+Enter metered kWh and the rate to calculate the whole-house cost.
+
+Inside a room, **Qué probar** uses the current Confort windows as a reference. Repeated cold starts can prompt a 30-minute earlier start or a shift of the entire window. A half-degree reduction affects every Confort window in the room. Caleon checks them all for cold readings and recurring excess heat during heating or within the following hour. **Ver por qué** shows temperatures, time inside the half-degree band and, when enough observations exist, colder and milder days. Try one change at a time and compare seven days with similar weather.
+
+Open **Comparar horarios** to try starting later, ending earlier or removing a Confort window. Caleon uses complete windows from the last 30 days and separates room activity from time when only that room requested heat from the system. Demand may shift to another hour. Use a meter to measure net savings. The comparison never writes to the thermostat.
+
+In **Proponer un horario según cuándo la uso**, select the days, arrival and departure times, target temperature and maximum preheating time. The browser remembers one preference per device and room. A departure before arrival means the following day.
+
+The planner uses the last 30 days regardless of the chart range. It needs complete heating cycles near arrival on at least five days. It compares half-hour starts and checks whether residual heat allows an earlier finish. It aims to reach the target in at least 90% of cases without increasing time outside ±0.5 °C during occupancy. Some days may fall slightly short. With enough outdoor data it checks colder days separately. Scheduled minutes do not measure energy use.
+
+"Revisar el cambio" opens a draft in the weekly editor. Saving checks the original week for changes. When the device confirms an unmodified proposal, the browser keeps up to 30 schedules per room. It compares the estimates with the last 30 days of readings, excluding missing data and overrides. Removing usage preferences leaves the schedule and tracking intact. Clear the browser's site data to remove tracking.
+
+For a local read-only example, run `cd web && pnpm install --frozen-lockfile && node demo-plan.mjs` and open [Estudio](http://127.0.0.1:5175/#/charts?view=calefaccion&room=7). The demo uses synthetic readings and sets example preferences on the first visit.
+
+Heating time counts observed intervals with at least one open valve.
 It excludes cooling and gaps over five minutes. Earlier samples retain their temperatures and have
 no recorded room valve state. The first server start migrates SQLite in a transaction. To keep a
 rollback copy, stop the server and back up `history.sqlite` before upgrading.
 
-The suggested start time uses the current temperature and median heating rate from the last week.
+The separate one-off estimate uses the current temperature and median heating rate over the last 30 days. The optional Open-Meteo forecast uses the configured coordinates.
 It needs two or more heating periods of at least 15 minutes with a rise of at least 0.3 °C.
-The estimate never sends commands. Enable a warning on the home screen after 30, 60, 120 or 180
+The estimate never sends commands. In Ajustes, enable a warning on the home screen after 30, 60, 120 or 180
 minutes of continuous heating below the same setpoint. Each browser stores its own preference.
 
 For installation and offline use, open the site once over HTTPS or localhost while connected.

@@ -1,6 +1,6 @@
 import { MODE_LABEL, ROOM_TYPES, SYSTEM } from './constants.ts'
 import type { Room, Snapshot } from '../context/AppContext.tsx'
-import { es, fmtC, num } from './format.ts'
+import { es, fmtC, fromTarget, num, offsetText } from './format.ts'
 
 export const isDefaultName = (n: string | null | undefined) =>
   !n || /^habitaci[oó]n\s*\d+$/i.test(n.trim())
@@ -24,16 +24,6 @@ export const sensorRoom = (label: string, S: Snapshot | null): Room | null => {
   return S.rooms.find((r) => r.name === name) ?? null
 }
 
-export const zoneRooms = (S: Snapshot | null): Record<string, Room> => {
-  const out: Record<string, Room> = {}
-  if (!S) return out
-  for (const [z, type] of Object.entries(S.zones)) {
-    const r = S.rooms.find((room) => room.type === type)
-    if (r) out[z] = r
-  }
-  return out
-}
-
 export const modeOf = (r: Room) => (r.mode || '').split(' ')[0]!
 
 export const isHeating = (r: Room) => (r.outputs || []).some((o) => o.on)
@@ -43,6 +33,16 @@ export function modeTemp(r: Room, mode: string, S: Snapshot | null): number | nu
   return v === undefined ? null : v
 }
 
+
+/** Degrees over the target, from one degree up; half a degree is the usual swing after heating. */
+export function excess(r: Room): number | null {
+  const t = num(r.temperature)
+  const sp = num(r.tset)
+  if (t === null || sp === null || modeOf(r) === 'off' || r.vacation || r.season === 'cooling')
+    return null
+  const d = fromTarget(t, sp)
+  return d >= 1 ? d : null
+}
 
 /** What the room is doing (`text`, with `cls` heat | idle | wait | off | holiday), the mode it
  *  follows and the setpoint it aims for; the UI draws the last two after the activity. */
@@ -54,13 +54,13 @@ export function stateLine(r: Room): StateLine {
   if (r.vacation) return { cls: 'holiday', text: `Vacaciones hasta ${es(r.vacation)}` }
   if (mode === 'off') return { cls: 'off', text: 'Modo apagado' }
   const cd = (r.mode || '').split(' ')[1]
-  const n = (r.outputs || []).filter((o) => o.on).length
   const t = num(r.temperature)
   const rest = { mode: `${MODE_LABEL[mode] || mode}${cd ? ' ' + cd : ''}`, target: `${fmtC(sp)}°` }
-  if (n) return { cls: 'heat', text: `Calentando${n > 1 ? ` · ${n} circuitos` : ''}`, ...rest }
+  if (isHeating(r)) return { cls: 'heat', text: 'Calentando', ...rest }
   // on but idle: already warm enough, or below the target while the valve stays closed
   if (t !== null && sp !== null && t < sp) return { cls: 'wait', text: 'En espera', ...rest }
-  return { cls: 'idle', text: 'A temperatura', ...rest }
+  const over = excess(r)
+  return { cls: 'idle', text: over === null ? 'A temperatura' : offsetText(over), ...rest }
 }
 
 /** The state line as one sentence, for screen readers. */

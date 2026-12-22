@@ -1,18 +1,20 @@
+import { InfoButton } from '../components/InfoButton.tsx'
 import { duration, homeHeating, type Readings } from '../lib/thermal.ts'
-import { HeatingWarnings } from '../charts/Analysis.tsx'
+import { HeatingWarnings } from '../components/HeatingWarnings.tsx'
+import { useMemo, useRef } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Link } from 'react-router'
-import { RoomChart } from '../charts/RoomChart.tsx'
+import { RoomStrips } from '../charts/RoomStrips.tsx'
 import { readings, historySpan } from '../charts/chartData.ts'
 import { Banner } from '../components/Banner.tsx'
 import { Icon } from '../components/Icon.tsx'
 import { RoomCard } from '../components/RoomCard.tsx'
 import { RoomControls } from '../components/RoomControls.tsx'
-import { useApp } from '../context/AppContext.tsx'
+import { useApp, type Snapshot } from '../context/AppContext.tsx'
 import { SYSTEM } from '../lib/constants.ts'
 import { fmtC, num } from '../lib/format.ts'
 import { insights } from '../lib/insights.ts'
-import { isHeating, modeOf, roomById, roomTitle } from '../lib/rooms.ts'
+import { excess, isHeating, modeOf, roomById, roomTitle } from '../lib/rooms.ts'
 
 function HomeSummary({ hist }: { hist: Readings | null }) {
   const { S } = useApp()
@@ -45,9 +47,14 @@ function HomeSummary({ hist }: { hist: Readings | null }) {
       const sp = num(r.tset)
       return modeOf(r) !== 'off' && t !== null && sp !== null && t < sp
     })
+    const over = rooms.filter((r) => excess(r) !== null)
     line = waiting.length
       ? `Nada calienta ahora · ${waiting.map((r) => roomTitle(r)).join(' y ')} por debajo de su objetivo`
-      : 'Todas las habitaciones a temperatura'
+      : over.length > 2
+        ? `Nada calienta ahora · ${over.length} habitaciones por encima de su objetivo`
+        : over.length
+          ? `Nada calienta ahora · ${over.map((r) => roomTitle(r)).join(' y ')} por encima de su objetivo`
+          : 'Todas las habitaciones a temperatura'
   }
 
   const trend =
@@ -81,7 +88,11 @@ function HomeSummary({ hist }: { hist: Readings | null }) {
           {stats?.measured ? (
             <div>
               <span>{duration(stats.active)}</span>
-              de calefacción · {duration(stats.measured)} con datos en 6 h
+              de calefacción · {duration(stats.measured)} con datos en 6 h{' '}
+              <InfoButton title="Tiempo de calefacción">
+                Suma los minutos de las últimas seis horas en los que alguna habitación estaba calentando. Si varias calientan al mismo tiempo, esos minutos
+                cuentan una sola vez.
+              </InfoButton>
             </div>
           ) : null}
           {outdoor && outdoor.value != null ? (
@@ -93,6 +104,30 @@ function HomeSummary({ hist }: { hist: Readings | null }) {
         </div>
       ) : null}
     </section>
+  )
+}
+
+function TodayChart({ state, hours }: { state: Snapshot; hours: number }) {
+  const tip = useRef<HTMLDivElement>(null)
+  const rows = useRef<HTMLDivElement>(null)
+  const end = state.updated ?? 0
+  const timeRange = useMemo<[number, number]>(() => [end - hours * 3600, end], [end, hours])
+  return (
+    <>
+      <div className="chart-tip" ref={tip} hidden>
+        <div ref={rows} />
+      </div>
+      <RoomStrips
+        id="ovChart"
+        hours={hours}
+        state={state}
+        timeRange={timeRange}
+        sync="home"
+        tip={tip}
+        rows={rows}
+        axis
+      />
+    </>
   )
 }
 
@@ -159,6 +194,16 @@ export function OverviewView() {
       </div>
       <div className="spread section-head">
         <h2>Habitaciones</h2>
+        <div className="info-pair">
+          <Link to="/wall" className="link-more">
+            Vista de pared <Icon name="layout" className="mini" />
+          </Link>
+          <InfoButton title="Vista de pared">
+            Abre una vista para tablet con la hora, las temperaturas y los controles de cada
+            habitación. Si el equipo permite cambios, los botones actúan sobre el termostato. Pulsa
+            Salir para volver a Inicio.
+          </InfoButton>
+        </div>
       </div>
       <div className="grid stagger">
         {S.rooms.map((r, i) => (
@@ -166,14 +211,20 @@ export function OverviewView() {
         ))}
       </div>
       <AllRoomsCard mobileOnly />
-      <div className="card section chart-card">
+      <div className="card section chart-card stacked">
         <div className="chart-head">
-          <b>Temperatura de hoy</b>
+          <div className="info-pair">
+            <b>Temperatura de hoy</b>
+            <InfoButton title="Temperatura de hoy">
+              Cada habitación tiene su franja y todas usan la misma escala. El fondo de color llega
+              hasta el objetivo de ese momento y las columnas sombreadas indican cuándo calentaba.
+            </InfoButton>
+          </div>
           <Link className="link-more" to="/charts">
             Todas las gráficas <Icon name="chevron" className="mini" />
           </Link>
         </div>
-        <RoomChart hours={chartHours} state={S} onlyRoom={null} svgId="ovChart" />
+        <TodayChart hours={chartHours} state={S} />
       </div>
     </>
   )

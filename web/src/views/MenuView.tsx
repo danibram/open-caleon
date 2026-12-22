@@ -12,13 +12,11 @@ import {
 import { useLocation, useNavigate, useNavigationType } from 'react-router'
 import { Banner } from '../components/Banner'
 import { Icon } from '../components/Icon'
-import { RoomIcon } from '../components/RoomIcon'
 import { useAppState } from '../context/AppContext'
 import { useNow } from '../hooks/useNow'
 import { DAYS } from '../lib/constants'
 import { errorMessage, shortErr } from '../lib/format'
 import { hasMenuSync, MENU_SYNC_STATE } from '../lib/menuSync'
-import { roomTitle, zoneRooms } from '../lib/rooms'
 import { ServiceTimer } from './menu/ServiceTimer'
 import { parseMenuBody, type MenuBody, type MenuResponse, type MenuScreen } from './menu/screens'
 import {
@@ -407,7 +405,6 @@ function MenuScreen({ root }: { root: string }) {
 
   const m = menuCur.menu
   const d = menuCur.body
-  const zr = zoneRooms(S)
 
   let body: ReactNode
 
@@ -420,27 +417,12 @@ function MenuScreen({ root }: { root: string }) {
             const raw = unent(i.title)
             const action = i.action
             const holdAction = i.hold_action
-            let val = menuValues
+            if (/^Zonas?(?: [A-Z])?$/.test(raw.trim())) return null
+            const val = menuValues
               ? menuValues[[...base, raw].join(' › ')]
               : undefined
-            if (
-              raw === 'Habitación' &&
-              /^Zona [A-Z]$/.test(base[base.length - 1] || '')
-            ) {
-              const zz = zr[base[base.length - 1].slice(-1)]
-              val = zz ? roomTitle(zz) : 'Ninguna'
-            }
-            const zone = /^Zona ([A-Z])$/.exec(raw)
-            const zroom =
-              zone && zr[zone[1]]
-                ? roomTitle(zr[zone[1]])
-                : zone
-                  ? 'sin habitación'
-                  : ''
             const help = MENU_HELP[raw]
-            const zoneRoom = zone && zr[zone[1]]
-            const mi =
-              MENU_ICON[raw] || (/^Zona [A-Z]$/.test(raw) ? 'zone' : 'sliders')
+            const mi = MENU_ICON[raw] || 'sliders'
             return (
               <button
                 type="button"
@@ -449,19 +431,12 @@ function MenuScreen({ root }: { root: string }) {
                 disabled={!action}
                 onClick={action ? () => runAction({ menuId: m.id, action, entry: raw }) : undefined}
               >
-                {zoneRoom ? (
-                  <RoomIcon room={zoneRoom} size="sm" />
-                ) : mi ? (
-                  <span className="mic">
-                    <Icon name={mi} />
-                  </span>
-                ) : null}
+                <span className="mic">
+                  <Icon name={mi} />
+                </span>
                 <span className="ml">
                   <span>
                     {prettyTitle(raw)}
-                    {zroom ? (
-                      <span className="muted"> · {zroom}</span>
-                    ) : null}
                   </span>
                   {help ? <small>{help}</small> : null}
                 </span>
@@ -639,6 +614,7 @@ function MenuScreen({ root }: { root: string }) {
         <div className="info-rows">
           {d.lines.map((l, idx) => {
             const raw = unent(l.text).trim()
+            if (/\bZonas?\b/i.test(raw)) return null
             const action = l.action
             const kv0 = /^(.+?): (.+)$/.exec(raw)
             let kv: [string, string, string] | null = null

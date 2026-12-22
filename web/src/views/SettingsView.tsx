@@ -1,4 +1,4 @@
-import { roomTitle, zoneRooms } from '../lib/rooms.ts'
+import { HeatingAlertSettings } from '../components/HeatingWarnings.tsx'
 import { useCallback, useEffect, useState } from 'react'
 import { ActionRow } from '../components/ActionRow.tsx'
 import { useApp } from '../context/AppContext.tsx'
@@ -123,12 +123,6 @@ export function SettingsView() {
           <span>Firmware</span>
           <b>{fmtFirmware(S.firmware)}</b>
         </div>
-        {Object.entries(zoneRooms(S)).map(([z, r]) => (
-          <div className="kv" key={z}>
-            <span>Zona {z}</span>
-            <b>{roomTitle(r)}</b>
-          </div>
-        ))}
         <details className="adv" style={{ marginTop: 10 }}>
           <summary>Detalles técnicos</summary>
           <div className="small muted" style={{ marginTop: 10 }}>
@@ -140,6 +134,7 @@ export function SettingsView() {
           </div>
         </details>
       </div>
+      <HeatingAlertSettings />
       <WeatherSettings />
       <h2 className="group-title">Apariencia</h2>
       <div className="card">

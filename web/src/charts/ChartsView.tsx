@@ -1,9 +1,11 @@
-import { Analysis } from './Analysis.tsx'
-import { useEffect, useEffectEvent, useMemo, useRef, useState } from 'react'
+import { InfoButton } from '../components/InfoButton.tsx'
+import { lazy, Suspense } from 'react'
+import { useSearchParams } from 'react-router'
+import { useEffect, useEffectEvent, useMemo, useRef } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { weatherQuery } from '../lib/weather.ts'
 import { WeatherChart, WeatherFoot } from './WeatherChart.tsx'
-import type { MetricPoint, StateSnapshot } from '../api/types.ts'
+import type { MetricPoint, StateSnapshot, Room } from '../api/types.ts'
 import { useApp } from '../context/AppContext.tsx'
 import { isPresent } from '../lib/guards.ts'
 import { metricName } from '../lib/metrics.ts'
@@ -19,47 +21,137 @@ import {
 import { lineChart, unsync } from './lineChart.ts'
 import { RangeSeg } from './RangeSeg.tsx'
 import { RoomChart } from './RoomChart.tsx'
+import { RoomStrips } from './RoomStrips.tsx'
 
 /** every chart on this page shares one time axis and one hover cursor */
 const SYNC = 'charts'
 const SYNC_ONLY: PanelOptions = { sync: SYNC }
 
+const Efficiency = lazy(() => import('../efficiency/Efficiency.tsx'))
+
+const ranges = [6, 24, 168, 720]
+const views = [
+  ['evolucion', 'Evolución'],
+  ['calefaccion', 'Calefacción'],
+] as const
+/** links saved before both screens became one */
+const oldViews = ['rendimiento', 'planificar']
+
 export function ChartsView() {
   const { S } = useApp()
-  const [analysis, setAnalysis] = useState(false)
+  const [params, setParams] = useSearchParams()
   if (!S) return null
+  const rooms = S.rooms.filter((r) => r.type !== 'outdoor')
+  const asked = params.get('view') ?? ''
+  const view = oldViews.includes(asked)
+    ? 'calefaccion'
+    : (views.find(([id]) => id === asked)?.[0] ?? 'evolucion')
+  const requested = Number(params.get('hours'))
+  const hours = bestRange({
+    ranges,
+    want: ranges.includes(requested) ? requested : 168,
+    state: S,
+  })
+  const room = rooms.find((r) => String(r.id) === params.get('room'))
+  function change(next: string, id?: number, span = hours) {
+    const query = new URLSearchParams({ view: next, hours: String(span) })
+    if (id != null) query.set('room', String(id))
+    if (next !== view || id !== room?.id) window.scrollTo(0, 0)
+    setParams(query)
+  }
+  const scope = room?.id ?? ''
+  /** the arrows go round the same list as the selector, the whole house included */
+  function step(by: number) {
+    const stops = [undefined, ...rooms.map((r) => r.id)]
+    change(view, stops[(stops.indexOf(room?.id) + by + stops.length) % stops.length])
+  }
   return (
     <>
-      <div className="page-head">
-        <h3>Gráficas</h3>
+      <div className="page-head eff-head">
+        <div className="info-pair">
+          <h3>Gráficas</h3>
+          <InfoButton title="Gráficas y filtros">
+            <p>
+              <b>Evolución</b> muestra cómo cambian las lecturas. <b>Calefacción</b> resume cuánto
+              se ha calentado la casa y qué puedes probar en cada habitación.
+            </p>
+            <p>
+              Elige toda la casa o una habitación, y el periodo. Las sugerencias usan siempre los
+              últimos 30 días. Para comparar dos días, elige 7 o 30 días.
+            </p>
+          </InfoButton>
+        </div>
         <div className="seg">
-          <button
-            type="button"
-            className={!analysis ? 'active' : ''}
-            aria-pressed={!analysis}
-            onClick={() => setAnalysis(false)}
-          >
-            Evolución
-          </button>
-          <button
-            type="button"
-            className={analysis ? 'active' : ''}
-            aria-pressed={analysis}
-            onClick={() => setAnalysis(true)}
-          >
-            Análisis
-          </button>
+          {views.map(([key, name]) => (
+            <button
+              type="button"
+              key={key}
+              className={view === key ? 'active' : ''}
+              aria-pressed={view === key}
+              onClick={() => change(key, room?.id)}
+            >
+              {name}
+            </button>
+          ))}
         </div>
       </div>
-      {analysis ? <Analysis state={S} /> : <Charts state={S} />}
+      <div className="chart-filters">
+        <div className="room-picker">
+          <button
+            type="button"
+            className="btn"
+            aria-label="Habitación anterior"
+            onClick={() => step(-1)}
+          >
+            ‹
+          </button>
+          <select
+            aria-label="Habitación"
+            value={scope}
+            onChange={(e) => change(view, e.target.value ? Number(e.target.value) : undefined)}
+          >
+            <option value="">Toda la casa</option>
+            {rooms.map((r) => (
+              <option key={r.id} value={r.id}>
+                {roomTitle(r)}
+              </option>
+            ))}
+          </select>
+          <button
+            type="button"
+            className="btn"
+            aria-label="Habitación siguiente"
+            onClick={() => step(1)}
+          >
+            ›
+          </button>
+        </div>
+        <RangeSeg
+          id="cRange"
+          ranges={ranges}
+          current={hours}
+          state={S}
+          onChange={(h) => change(view, room?.id, h)}
+        />
+      </div>
+      {historySpan(S) < 168 * 3600 * 0.3 ? (
+        <p className="muted small range-note">
+          Hay {Math.max(1, Math.round(historySpan(S) / 3600))} h de historial. 7 y 30 días se
+          activan con más.
+        </p>
+      ) : null}
+      {view === 'evolucion' ? (
+        <Charts key={scope} state={room ? { ...S, rooms: [room] } : S} room={room} hours={hours} />
+      ) : (
+        <Suspense fallback={<p className="empty">Preparando el histórico…</p>}>
+          <Efficiency state={S} hours={hours} room={room} onChange={change} />
+        </Suspense>
+      )}
     </>
   )
 }
 
-function Charts({ state }: { state: StateSnapshot }) {
-  const [hours, setHours] = useState(() =>
-    bestRange({ ranges: [6, 24, 168, 720], want: 24, state }),
-  )
+function Charts({ state, hours, room }: { state: StateSnapshot; hours: number; room?: Room }) {
   const { data: metrics } = useQuery(metricsQuery(hours))
   const { data: weather } = useQuery(weatherQuery)
   const timeRange = useMemo<[number, number]>(() => {
@@ -74,6 +166,7 @@ function Charts({ state }: { state: StateSnapshot }) {
   const c3CardRef = useRef<HTMLDivElement>(null)
   const c4CardRef = useRef<HTMLDivElement>(null)
   const roomsReadout = useRef<HTMLDivElement>(null)
+  const roomRows = useRef<HTMLDivElement>(null)
   const heatReadout = useRef<HTMLDivElement>(null)
   const outReadout = useRef<HTMLDivElement>(null)
   const roomsLegend = useRef<HTMLDivElement>(null)
@@ -85,7 +178,12 @@ function Charts({ state }: { state: StateSnapshot }) {
     [],
   )
   const heatPanel = useMemo<PanelOptions>(
-    () => ({ sync: SYNC, readout: heatReadout, showTime: false, laneNames: false }),
+    () => ({
+      sync: SYNC,
+      readout: heatReadout,
+      showTime: false,
+      laneNames: false,
+    }),
     [],
   )
   const outPanel = useMemo<PanelOptions>(
@@ -196,75 +294,87 @@ function Charts({ state }: { state: StateSnapshot }) {
     return () => observer.disconnect()
   }, [])
 
-  const laneHeight = 12 * 2 + 4 + 24
-
   return (
     <>
-      <div className="page-head">
-        <RangeSeg
-          id="cRange"
-          ranges={[6, 24, 168, 720]}
-          current={hours}
-          state={state}
-          onChange={setHours}
-        />
-      </div>
-      {historySpan(state) < 168 * 3600 * 0.3 ? (
-        <p className="muted small range-note">
-          Hay {Math.max(1, Math.round(historySpan(state) / 3600))} h de historial. 7 y 30 días se
-          activan con más.
-        </p>
-      ) : null}
-
       <section
         className="card chart-card stacked"
         ref={c4CardRef}
         aria-label="Temperatura, calefacción y exterior"
       >
         <div className="chart-head">
-          <b>Temperatura, calefacción y exterior</b>
+          <div className="info-pair">
+            <b>{room ? roomTitle(room) : 'Temperatura, calefacción y exterior'}</b>
+            <InfoButton title="Temperatura y calefacción">
+              {room
+                ? 'La línea continua muestra la temperatura medida y la discontinua, el objetivo.'
+                : 'Cada habitación tiene su franja y todas usan la misma escala. La línea continua es la temperatura medida. El fondo de color llega hasta el objetivo, así que la línea por encima del fondo indica que la habitación lo supera.'}{' '}
+              Las columnas sombreadas indican cuándo calentaba. Toca la gráfica para consultar una
+              hora concreta.
+            </InfoButton>
+          </div>
           <div className="legend" ref={roomsLegend} id="l1" />
         </div>
         <div className="chart-tip" ref={tip} hidden>
-          <div ref={roomsReadout} />
+          {room ? <div ref={roomsReadout} /> : <div ref={roomRows} />}
           {weatherOn ? <div ref={outReadout} /> : null}
           <div ref={heatReadout} />
         </div>
-        <p className="chart-panel-label">Interior · °C</p>
-        <RoomChart
-          hours={hours}
-          state={state}
-          svgId="c1"
-          what="temp"
-          style={{ height: 180 }}
-          timeRange={timeRange}
-          panel={roomsPanel}
-          legend={roomsLegend}
-          heat
-        />
+        {room && <p className="chart-panel-label">Interior · °C</p>}
+        {room ? (
+          <RoomChart
+            hours={hours}
+            state={state}
+            onlyRoom={String(room.id)}
+            svgId="c1"
+            what="temp"
+            style={{ height: 180 }}
+            timeRange={timeRange}
+            panel={roomsPanel}
+            legend={roomsLegend}
+            heat
+          />
+        ) : (
+          <RoomStrips
+            id="c1"
+            hours={hours}
+            state={state}
+            timeRange={timeRange}
+            sync={SYNC}
+            tip={tip}
+            rows={roomRows}
+          />
+        )}
         {weather && weatherOn ? (
           <WeatherChart view={weather} hours={hours} timeRange={timeRange} panel={outPanel} />
         ) : null}
         <div className="chart-panel">
+          {room && <p className="chart-panel-label">Caldera y bomba · Toda la casa</p>}
           <div className="chart-wrap">
-            <svg ref={c4SvgRef} className="chart" id="c4" style={{ height: laneHeight }} />
+            <svg ref={c4SvgRef} className="chart" id="c4" style={{ height: 56 }} />
           </div>
           <div className="legend" ref={c4LegendRef} id="l4" />
         </div>
         {weather && weatherOn ? <WeatherFoot view={weather} hours={hours} /> : null}
         <p className="chart-foot muted small">
-          Tramo animado: la habitación está calentando. Discontinua: su objetivo. Precisión de los
-          sensores ±1 °C.
+          Columna sombreada: la habitación está calentando. Discontinua: su objetivo. Precisión de
+          los sensores ±1 °C.
         </p>
       </section>
 
       <div className="card chart-card">
         <div className="chart-head">
-          <b>Humedad{humSuffix}</b>
+          <div className="info-pair">
+            <b>Humedad{humSuffix}</b>
+            <InfoButton title="Humedad">
+              El porcentaje indica la humedad relativa que registra cada sensor. Solo aparecen las
+              habitaciones con lecturas en el periodo elegido.
+            </InfoButton>
+          </div>
         </div>
         <RoomChart
           hours={hours}
           state={state}
+          onlyRoom={room ? String(room.id) : null}
           svgId="c2"
           what="hum"
           style={{ height: 180 }}
@@ -273,9 +383,19 @@ function Charts({ state }: { state: StateSnapshot }) {
         />
       </div>
 
-      <div className="card chart-card" ref={c3CardRef}>
+      <div
+        className="card chart-card"
+        ref={c3CardRef}
+        style={room ? { display: 'none' } : undefined}
+      >
         <div className="chart-head">
-          <b>Otros valores del equipo</b>
+          <div className="info-pair">
+            <b>Otros valores del equipo</b>
+            <InfoButton title="Otros valores del equipo">
+              Aquí puedes comparar las sondas de la instalación que han registrado cambios durante
+              este periodo. Toca una serie en la leyenda para ocultarla o volver a verla.
+            </InfoButton>
+          </div>
         </div>
         <div className="chart-wrap">
           <svg ref={c3SvgRef} className="chart" id="c3" />

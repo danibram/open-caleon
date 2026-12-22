@@ -1,11 +1,15 @@
+import { recordTrial, sameWeek, type Review } from '../efficiency/trials.ts'
+import { InfoButton } from '../components/InfoButton.tsx'
+import { Simulation } from '../efficiency/Simulation.tsx'
 import {
   useCallback,
   useEffect,
+  useEffectEvent,
   useRef,
   useState,
   type PointerEvent as ReactPointerEvent,
 } from 'react'
-import { useBlocker, useNavigate, useParams } from 'react-router'
+import { useBlocker, useNavigate, useParams, useLocation } from 'react-router'
 import { Banner } from '../components/Banner.tsx'
 import { Icon } from '../components/Icon.tsx'
 import { useApp } from '../context/AppContext.tsx'
@@ -31,6 +35,16 @@ export function TimerView() {
   const navigate = useNavigate()
   const { S, api, toast, ask, rereadSoon } = useApp()
 
+  const location = useLocation()
+  const incoming = useRef<Review | undefined>(location.state?.review)
+  const [review, setReview] = useState<Review>()
+  const [conflict, setConflict] = useState(false)
+  const [reload, setReload] = useState(0)
+  const matchesRoom = useEffectEvent(
+    (proposal: Review) =>
+      proposal.device === S?.device &&
+      proposal.trial.target === S?.mode_temps?.[id]?.[proposal.mode],
+  )
   const r = roomById(S, id)
   const isSys = id === SYSTEM
   const today = todayIdx()
@@ -70,15 +84,37 @@ export function TimerView() {
   }
 
   useEffect(() => {
+    if (location.state?.review) navigate(location.pathname, { replace: true, state: null })
+  }, [location, navigate])
+
+  useEffect(() => {
     if (!idParam) return
     let cancelled = false
     ;(async () => {
       try {
         const w = await api<TimerWeek>(`/api/rooms/${id}/timer?type=${type}`)
         if (cancelled) return
-        setWeek(w)
+        const proposal = incoming.current
+        incoming.current = undefined
+        const valid =
+          proposal &&
+          proposal.room === id &&
+          matchesRoom(proposal) &&
+          type === 0 &&
+          sameWeek(w.days, proposal.trial.original) &&
+          proposal.trial.draft.length === 7 &&
+          proposal.trial.draft.every(
+            (row) => row.length === 48 && row.every((mode) => w.modes.includes(mode)),
+          )
+        const days = valid ? proposal.trial.draft : w.days
+        setReview(valid ? proposal : undefined)
+        setConflict(false)
+        if (proposal && !valid) toast('El horario ha cambiado. Hemos cargado la semana vigente.')
+        setWeek({ ...w, days })
         setOriginal(structuredClone(w.days))
-        setDirty(new Set())
+        const edits = days.flatMap((row, d) => (row.some((m, i) => m !== w.days[d][i]) ? [d] : []))
+        setDirty(new Set(edits))
+        if (edits.length) setDay(edits[0])
         setBrush((prev) => (prev && w.modes.includes(prev) ? prev : w.modes[1]))
         setLoadErr(null)
       } catch (e) {
@@ -90,7 +126,7 @@ export function TimerView() {
     return () => {
       cancelled = true
     }
-  }, [api, id, idParam, type, setWeek])
+  }, [api, id, idParam, type, setWeek, reload, toast])
 
   const blocker = useBlocker(
     ({ currentLocation, nextLocation }) =>
@@ -246,10 +282,23 @@ export function TimerView() {
     if (!week || !local || !original) return
     setSaving(true)
     try {
+      if (review) {
+        const fresh = await api<TimerWeek>(`/api/rooms/${id}/timer?type=${type}`)
+        if (
+          !sameWeek(original, fresh.days) ||
+          review.device !== S.device ||
+          r.season !== 'heating' ||
+          S.mode_temps?.[id]?.[review.mode] !== review.trial.target
+        ) {
+          setConflict(true)
+          setSaving(false)
+          return
+        }
+      }
       const days = Object.fromEntries([...dirty].map((d) => [d, local[d]]))
       const result = await api<{ saved: number[]; week: TimerWeek | null; failure: string | null }>(
         `/api/rooms/${id}/timer?type=${type}`,
-        { method: 'PUT', body: { days }, any: true },
+        { method: 'PUT', body: { days, expected: review ? original : undefined }, any: true },
       )
       const pending = new Set([...dirty].filter((d) => !result.saved.includes(d)))
       if (result.week) {
@@ -263,12 +312,28 @@ export function TimerView() {
       setDirty(pending)
       rereadSoon()
       if (result.failure) {
+        if (review && result.failure.includes('El horario ha cambiado')) setConflict(true)
         toast(
           `Días guardados: ${result.saved.length}. Pendientes: ${pending.size}. ${result.failure}`,
           9000,
         )
       } else {
-        toast('Horario guardado en el termostato')
+        let message = 'Horario guardado en el termostato'
+        if (
+          review &&
+          !pending.size &&
+          result.week &&
+          sameWeek(result.week.days, review.trial.draft)
+        ) {
+          try {
+            recordTrial(review)
+            message += ' · Verás los resultados en Gráficas, en Calefacción'
+          } catch {
+            message += ' · No se pudo guardar el seguimiento en este navegador'
+          }
+        }
+        if (!pending.size) setReview(undefined)
+        toast(message)
       }
     } catch (e) {
       toast('No se pudo guardar: ' + errorMessage(e), 6000)
@@ -308,6 +373,13 @@ export function TimerView() {
 
   const reset = () => {
     if (!original || !week) return
+    setReview(undefined)
+    if (conflict) {
+      setWeek(null)
+      setDirty(new Set())
+      setReload((v) => v + 1)
+      return
+    }
     setDays(original.map((row) => row.slice()))
     setDirty(new Set())
   }
@@ -336,7 +408,14 @@ export function TimerView() {
     <>
       <Banner />
       <div className="page-head">
-        <h3>{isSys ? 'Agua caliente' : 'Horarios'}</h3>
+        <div className="info-pair">
+          <h3>{isSys ? 'Agua caliente' : 'Horarios'}</h3>
+          <InfoButton title="Horario semanal">
+            Selecciona un día y un modo. Cada franja dura media hora. En "Cambios en la semana"
+            puedes comparar el borrador con el horario vigente. Pulsa Guardar para enviarlo al
+            equipo o Descartar para volver al horario anterior.
+          </InfoButton>
+        </div>
         {showTypeSeg ? (
           <div className="seg" id="tType">
             <button
@@ -368,6 +447,26 @@ export function TimerView() {
           </div>
         ) : null}
       </div>
+      {conflict ? (
+        <div role="alert" className="banner">
+          El horario ha cambiado. Vuelve a Calefacción para calcular una propuesta actualizada.
+        </div>
+      ) : (
+        review && (
+          <p className="lead">
+            Borrador de {r.name}. Revisa los días antes de guardar.{' '}
+            {S.read_only
+              ? 'El equipo está en modo de solo lectura.'
+              : 'Al guardar la propuesta sin cambios, podrás consultar los resultados en este navegador.'}
+          </p>
+        )
+      )}
+      <Simulation
+        preview={!!review}
+        original={original}
+        draft={week.days}
+        temps={isSys ? {} : (S.mode_temps?.[id] ?? {})}
+      />
       <div className="sched">
         <div className="sched-side">
           <div className="weekmini" aria-label="Semana completa">
@@ -439,7 +538,7 @@ export function TimerView() {
                   <button
                     type="button"
                     className="btn primary"
-                    disabled={saving}
+                    disabled={saving || conflict || S.read_only}
                     onClick={() => {
                       if (Date.now() - draftAt.current < 600) return
                       void save()

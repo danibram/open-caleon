@@ -20,22 +20,17 @@ La web tiene lo mismo que la app oficial (°CALEON 7.0.36) y algo más. Está pe
 <p align="center"><img src="docs/screenshots/desktop.png" width="720" alt="Inicio en el ordenador"></p>
 
 - Inicio: habitaciones con temperatura, humedad, consigna (+/−), modo (Apagado, Normal, Eco, Confort, con la
-  cuenta atrás de Confort) y control global de todas las habitaciones. Marca "Calentando" cuando el relé de la zona
-  de esa habitación está activo.
+  cuenta atrás de Confort) y control global de todas las habitaciones. Marca "Calentando" cuando la habitación tiene la calefacción activa.
 - Habitación: horarios, vacaciones (activar y terminar), cambio de estación si el equipo lo permite, nombre,
   avisos, experto, estado y su histórico. La temperatura de cada modo (Normal, Eco, Confort) se edita en un
   solo sitio: el termostato guarda una consigna por modo y solo mueve la del modo activo, así que el servidor
   pasa un momento por cada modo y vuelve al que tenía la habitación.
 - Horarios: los 7 días en franjas de media hora para calefacción y refrigeración, pintando con el ratón o el dedo,
   y "copiar a día siguiente / lunes-viernes / sábado-domingo / lunes-domingo".
-- Experto: el menú completo del equipo (idioma, fecha y hora, dispositivos, habitaciones, funciones °Cbox, zonas,
-  WiFi, valores de servicio, bloqueo, valores de fábrica...). Es el mismo menú remoto que pinta la app. El
-  °CALEON manda cada pantalla y la web la dibuja.
-- Estado: entradas (sensores 1-Wire, humedad, PWM), salidas (bomba y relés de zona, con la habitación que
-  calienta cada zona) y bomba de circuito. Entradas y salidas llevan el nombre del equipo CAN al que
-  pertenecen (°CALEONbox o el propio termostato).
-- Gráficas: temperatura y consigna por habitación, humedad, todos los sensores del equipo y una línea de tiempo
-  de cuándo estuvo encendido cada relé. 6 h, 24 h, 7 d y 30 d. Los sensores del propio termostato muestran
+- En Experto se pueden consultar los ajustes del equipo, como idioma, fecha, dispositivos, habitaciones y WiFi.
+- Instalación muestra la demanda de la caldera, la bomba, las habitaciones y los cambios de las últimas 24 horas.
+- Gráficas muestra temperatura, objetivo, humedad y actividad de calefacción por habitación.
+  Puedes consultar las últimas 6 h, 24 h, 7 d o 30 d. Los sensores del termostato muestran
   décimas, pero su precisión es de ±1 °C y ±6 % de humedad.
 - Copias: copia de toda la configuración en JSON (manual, o automática cada día solo si algo cambió), descarga,
   subida, comparación con el equipo y restauración de nombres, horarios y consignas por modo.
@@ -219,13 +214,29 @@ Los ajustes del menú experto solo se comparan, porque el
 equipo no permite escribirlos directamente. Se cambian paso a paso con +/− desde Experto, y la comparación te dice
 qué pantallas difieren.
 
-## Análisis y uso sin conexión
+## Gráficas y uso sin conexión
 
 Inicio muestra cuánto tiempo calentó la casa en las últimas seis horas y cuánto tiempo hay registrado.
 Si dos habitaciones calientan a la vez, esos minutos cuentan una sola vez.
 
-En Gráficas → Análisis puedes comparar dos días de la última semana y descargar las muestras de las
-últimas 168 horas en CSV. Las fechas del archivo están en UTC. La comparación usa la hora local del navegador.
+En **Gráficas**, elige toda la casa o una habitación y selecciona el periodo.
+Los filtros se conservan al cambiar de vista y al compartir el enlace.
+
+- **Evolución** muestra las curvas de temperatura y humedad y la actividad de la calefacción.
+- **Calefacción** resume cuánto se ha calentado la casa y qué puedes probar. La lista de habitaciones muestra, bajo cada nombre, la sugerencia calculada con los últimos 30 días. Pulsa una habitación para ver su temperatura, los motivos y las herramientas para ajustar su horario.
+  Compara dos fechas locales de los últimos 30 días o busca días con clima similar.
+  El CSV incluye el periodo y la selección actuales, con fechas en UTC.
+  Calcula el coste de la casa con los kWh del contador y la tarifa.
+- Dentro de una habitación, **Qué probar** usa el horario de Confort como referencia. Si hace frío al inicio, busca días con media hora previa sin calefacción y al menos 15 minutos hasta alcanzar el mínimo. Puede proponer adelantar el inicio o la franja completa. Solo propone bajar medio grado si todas las franjas dejan margen y el exceso coincide con la calefacción o la hora posterior. **Ver por qué** muestra el tiempo dentro del margen de medio grado, las temperaturas y, con datos suficientes, una comparación entre días más fríos y más suaves. Prueba un cambio cada vez y compara siete días con clima similar.
+- Abre **Comparar horarios** para explorar un inicio posterior, un final anterior o la retirada de una franja de Confort. El cálculo usa los días completos de los últimos 30 y separa los minutos de la habitación de aquellos en que solo ella pedía calor a la casa. El tiempo recortado puede desplazarse. Usa el contador para medir el ahorro neto. La comparación no cambia el termostato.
+- En **Proponer un horario según cuándo la uso**, indica qué días usas la habitación, la hora de entrada y salida, la temperatura y cuánto antes puede empezar la calefacción. El navegador recuerda una preferencia por equipo y habitación. Si eliges una salida anterior a la entrada, la estancia termina al día siguiente.
+
+La propuesta usa los últimos 30 días, con independencia del periodo de Gráficas. Necesita al menos cinco días con ciclos de calefacción completos cerca de la hora de entrada. Compara inicios cada media hora y comprueba si el calor residual permite acabar media hora antes. Busca llegar a la temperatura elegida en al menos el 90 % de los casos sin aumentar el tiempo fuera del margen de ±0,5 °C durante el uso. Puede haber días en que la habitación se quede unas décimas por debajo. Si hay suficiente historial exterior, comprueba también los días fríos. Los minutos programados no miden el consumo de energía.
+
+"Revisar el cambio" abre un borrador en el editor semanal. Al guardar, Caleon comprueba que la semana sigue vigente. Si confirmas la propuesta sin editarla, el navegador conserva hasta 30 horarios por habitación y contrasta las estimaciones con las lecturas de los últimos 30 días. Descarta los días con cambios de modo, cambios de objetivo o datos insuficientes. Borrar las preferencias de uso deja intactos el horario del termostato y el seguimiento. Para eliminar también el seguimiento, borra los datos del sitio en el navegador.
+
+Para probarlo en local, ejecuta `cd web && pnpm install --frozen-lockfile && node demo-plan.mjs` y abre [el Estudio](http://127.0.0.1:5175/#/charts?view=calefaccion&room=7). La demo usa datos ficticios, precarga un ejemplo de uso en la primera visita y rechaza escrituras.
+
 El tiempo activo cuenta los intervalos observados con alguna válvula abierta en calefacción. Excluye la
 refrigeración y los huecos de más de cinco minutos. Las muestras anteriores a la actualización conservan
 la temperatura, pero carecen del estado de las válvulas por habitación.
@@ -233,9 +244,8 @@ la temperatura, pero carecen del estado de las válvulas por habitación.
 La primera apertura del servidor actualiza SQLite en una transacción. Si quieres poder volver a una versión
 anterior, guarda una copia de `history.sqlite` con el servidor detenido antes de actualizar.
 
-La hora de encendido es una estimación a partir de la temperatura actual y la mediana de la velocidad
-de calentamiento de la última semana. Se necesitan al menos dos tramos de 15 minutos o más con una subida
-de 0,3 °C o más. El cálculo no envía órdenes. Puedes activar un aviso en Inicio si la habitación sigue
+"Calcular un encendido puntual" usa la temperatura actual y la mediana de la velocidad de calentamiento de los últimos 30 días. La previsión opcional consulta Open-Meteo con las coordenadas configuradas. Se necesitan al menos dos tramos de 15 minutos o más con una subida
+de 0,3 °C o más. El cálculo no envía órdenes. En Ajustes puedes activar un aviso en Inicio si la habitación sigue
 calentando por debajo de la misma consigna durante 30, 60, 120 o 180 minutos. El ajuste se guarda en el navegador.
 
 Para instalar la web y abrirla sin red, usa HTTPS o localhost y ábrela una vez con conexión. El navegador

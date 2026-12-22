@@ -647,45 +647,29 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--ink); }
 .crumb:hover { color: var(--ink); }
 
 /* live system diagram */
-.flow { display: flex; flex-direction: column; align-items: stretch; margin-top: 8px; }
-.node { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 14px 16px; box-shadow: var(--shadow-sm); }
-.node-h { font-size: 12px; font-weight: 650; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; margin-bottom: 8px; }
-.node-row { display: flex; align-items: center; gap: 10px; padding: 8px 0; border-top: 1px solid var(--line); text-decoration: none; color: var(--ink); }
-.node-row:first-of-type { border-top: 0; }
-.nr-name { flex: 1; min-width: 0; display: flex; flex-direction: column; }
-.nr-name .small { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.nr-temp { font-size: 19px; font-variant-numeric: tabular-nums; }
-.zchips { display: flex; flex-wrap: wrap; gap: 6px; }
-.zchip { display: inline-flex; align-items: center; gap: 7px; padding: 7px 11px 7px 7px; border-radius: 999px; background: var(--soft); font-size: 13px; font-weight: 550; transition: background .4s, color .4s; }
-.zchip b { width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center; background: var(--card); font-size: 12px; }
-.zchip.free { opacity: .55; }
-.zchip.on { background: var(--accent); color: var(--on-accent); box-shadow: 0 0 0 4px color-mix(in oklch, var(--accent) 22%, transparent); }
-.zchip.on b { background: color-mix(in oklch, var(--on-accent) 25%, transparent); }
-.node-note { margin: 10px 0 0; }
-.node-state { font-size: 20px; font-weight: 600; letter-spacing: -0.01em; color: var(--muted); }
-.node-state.on { color: var(--accent-ink); }
-.pipe { align-self: center; width: 4px; height: 26px; border-radius: 2px; background: var(--line); }
-.pipe.on { background: repeating-linear-gradient(180deg, var(--accent) 0 8px, color-mix(in oklch, var(--accent) 35%, transparent) 8px 16px); background-size: 100% 32px; animation: flow-v 1s linear infinite; box-shadow: 0 0 12px color-mix(in oklch, var(--accent) 45%, transparent); }
-@keyframes flow-v { to { background-position: 0 32px; } }
-@keyframes flow-h { to { background-position: 32px 0; } }
-@media (min-width: 900px) {
-  .flow { flex-direction: row; align-items: center; }
-  .flow .node { flex: 1.3; align-self: stretch; }
-  .flow .node-sm { flex: 1; align-self: center; }
-  .pipe { width: 34px; height: 4px; flex: none; }
-  .pipe.on { background: repeating-linear-gradient(90deg, var(--accent) 0 8px, color-mix(in oklch, var(--accent) 35%, transparent) 8px 16px); background-size: 32px 100%; animation-name: flow-h; }
+.circuit { padding-block:24px }
+.circuit-main { display:grid; grid-template-columns:1fr minmax(30px,20%) 1fr; align-items:center; max-width:540px; margin:auto }
+.circuit-main div,.circuit-branches a { display:grid; text-align:center; justify-items:center; gap:5px; padding:14px 6px; background:var(--soft); border-radius:12px; color:var(--ink); text-decoration:none; overflow-wrap:anywhere }
+.circuit-main svg,.circuit-branches svg { width:30px; height:30px }
+.circuit [data-on=true]:is(div,a) { background:var(--accent-soft); color:var(--accent-ink) }
+.circuit-branches { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(120px,100%),1fr)); gap:12px; margin-top:26px; border-top:3px solid var(--line) }
+.circuit-branches a { position:relative; margin-top:22px; font-size:14px }
+.circuit-branches a:hover { outline:1px solid var(--accent) }
+.conduit { display:block; height:4px; background:var(--line) }
+.circuit-main div:last-child { position:relative }
+.circuit-main i { width:27px; transform:rotate(90deg); position:absolute; bottom:-16px }
+.circuit-branches .conduit { width:22px; transform:rotate(90deg); position:absolute; top:-13px }
+.circuit [data-on=true] .conduit,.conduit[data-on=true] { background:repeating-linear-gradient(90deg,var(--accent) 0 8px,var(--accent-soft) 8px 14px) }
+@media (prefers-reduced-motion:no-preference) {
+ .circuit [data-on=true] .conduit,.conduit[data-on=true] { animation:flow-water 1s linear infinite }
+ .circuit [data-on=true] .rotor { transform-origin:center; animation:pump-spin 2s linear infinite }
 }
+@keyframes flow-water { to { background-position:14px 0 } }
+@keyframes pump-spin { to { transform:rotate(360deg) } }
 
 .band-legend { display: flex; flex-wrap: wrap; gap: 4px 12px; margin-top: 8px; font-size: 12px; color: var(--muted); }
 .band-legend span { display: inline-flex; align-items: center; gap: 5px; }
 .band-legend .sw { width: 10px; height: 10px; }
-.zrow { display: flex; align-items: center; gap: 10px; padding: 9px 0; border-top: 1px solid var(--line); }
-.zrow:first-of-type { border-top: 0; }
-.zled { width: 10px; height: 10px; border-radius: 50%; background: var(--line); flex: none; transition: background .4s, box-shadow .4s; }
-.zrow.on .zled { background: var(--accent); box-shadow: 0 0 0 4px color-mix(in oklch, var(--accent) 22%, transparent); }
-.zr-name { flex: 1; display: flex; flex-direction: column; min-width: 0; }
-.zr-state { font-size: 13px; color: var(--muted); font-weight: 550; }
-.zrow.on .zr-state { color: var(--accent-ink); }
 @media (min-width: 900px) {
   .grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .hero { justify-content: flex-start; gap: 40px; }
@@ -758,8 +742,6 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--ink); }
 
 .ricon.sm { width: 32px; height: 32px; border-radius: 9px; }
 .ricon.sm i { width: 24px; height: 24px; }
-.node-state { color: var(--ink); }
-.node-state.on { color: var(--accent-ink); }
 .timeline { margin-top: 18px; }
 
 .paintslot { min-height: 52px; display: flex; align-items: center; margin: 4px 0; }
@@ -771,7 +753,7 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--ink); }
 .bk-progress .bar.determinate i { display: block; height: 6px; animation: none; width: 2%; background: var(--ink); transition: width 1.2s var(--ease); }
 .bk-result.err { background: color-mix(in oklch, oklch(0.58 0.2 27) 10%, var(--card)); }
 
-.stale-data .temp, .stale-data .hero-temp, .stale-data .op-temp, .stale-data .g-temp, .stale-data .nr-temp, .stale-data .hr-temp { opacity: .45; transition: opacity .4s; }
+.stale-data .temp, .stale-data .hero-temp, .stale-data .op-temp, .stale-data .g-temp, .stale-data .hr-temp { opacity: .45; transition: opacity .4s; }
 .stale-data .modes, .stale-data .setpoint, .stale-data .dial-controls { opacity: .5; }
 
 .small-note { font-size: 12px; margin-top: 6px; }
@@ -859,11 +841,11 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--ink); }
 .ic-circle { background: var(--soft); color: var(--ink); border: 1px solid var(--line); }
 .tl-item.device .tl-ic { background: var(--soft); color: var(--ink); }
 .tl-filterbar, .paintbar { box-shadow: none; border-bottom: 1px solid var(--line); }
-.room-hero, .node, .mode-ind, .round, dialog { box-shadow: none; }
+.room-hero, .mode-ind, .round, dialog { box-shadow: none; }
 dialog { box-shadow: var(--shadow); }
 .gauge .g-set b { color: var(--ink); }
 .gauge.heating .g-set b { color: var(--accent); }
-.tl-date, .node-h, .gauge .g-cap, .hhead, .grp-title, .group-title {
+.tl-date, .gauge .g-cap, .hhead, .grp-title, .group-title {
   font-family: var(--mono); font-size: 11px; font-weight: 500; letter-spacing: .06em; color: var(--muted); }
 .gauge.heating .g-cap { color: var(--accent); }
 /* schedule grid: full mode colours with near-black labels, the same as the week bars */
@@ -1013,19 +995,17 @@ dialog { box-shadow: var(--shadow); }
 .restore-fields legend { font-weight: 600 }
 .restore-fields label { display: flex; align-items: center; gap: 6px; font-size: 14px }
 .restore-fields input { width: 18px; height: 18px; accent-color: var(--accent) }
-.thermal,.thermal-grid { display:grid; gap:16px; }
-.thermal-grid { grid-template-columns: repeat(auto-fit,minmax(min(100%,295px),1fr)); }
-.thermal .card { padding: clamp(14px,2vw,22px); min-width:0; }
-.thermal p { margin: 6px 0 0 }
-.thermal-table { display:grid; grid-template-columns: 1fr 1fr 1fr; margin:16px 0 12px; align-items:stretch; }
-.thermal-table > *, .thermal-row > * { min-width:0; padding:12px 4px; border-bottom:1px solid var(--line); display:flex; flex-direction:column; justify-content:center; overflow-wrap:anywhere; }
-.thermal-row { display:contents; }
-.thermal-row strong { color:var(--accent-ink); font-variant-numeric:tabular-nums }
-.thermal-row small,.thermal-pair span,.thermal label { color:var(--muted); font-size:13px }
-.thermal select,.thermal input { min-width:0; color:var(--ink); background:var(--soft); border:1px solid var(--line); border-radius:8px; padding:8px; font:inherit; }
-.thermal-table select { display:block; margin:0 2px; font-size:14px; align-self:center; }
 .thermal-alert { display:flex; flex-wrap:wrap; gap:10px; align-items:center; justify-content:space-between }
-.thermal-pair,.thermal-inputs { display:grid; grid-template-columns:1fr 1fr; gap:14px; margin:16px 0; }
-.thermal-pair strong,.thermal input { display:block; margin-top:4px; width:100%; font-size:16px }
-.thermal-estimate { font-size:14px; border-top:1px solid var(--line); padding-top:12px }
-@media(max-width:500px){.thermal-table {font-size:13px}.thermal-table select {font-size:12px;padding:8px 2px}.thermal-row small{font-size:11px}}
+
+/* the whole house as one strip per room; the note about missing data shows once, under the time axis */
+.room-strips { display: grid; gap: 2px; }
+.room-strip p { display: flex; align-items: center; gap: 7px; margin: 6px 0 -6px; font-size: 12.5px; }
+.room-strip p i { width: 9px; height: 9px; border-radius: 2px; }
+.room-strip p b { font-size: 12.5px; font-weight: 600; }
+.room-strip p span { margin-left: auto; color: var(--muted); font-variant-numeric: tabular-nums; }
+.room-strip .chart { height: 78px; }
+.room-strip .chart[data-axis="true"] { height: 96px; }
+.room-strip .legend { margin: 0; }
+.room-strip .legend:empty, .room-strip .chart:not([data-axis="true"]) + .legend .chart-note { display: none; }
+/* on a phone the block above the strips already has every value */
+@media (max-width: 520px) { .room-strip p span { display: none; } }

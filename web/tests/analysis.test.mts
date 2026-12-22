@@ -1,14 +1,16 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { bounds, onIntervals } from '../src/charts/lineChart.ts'
+import { stateLine } from '../src/lib/rooms.ts'
+import type { Room } from '../src/api/types.ts'
 import {
   belowTarget,
   dayWindow,
   daily,
+  heatPerDegree,
   homeHeating,
   csv,
   rate,
-  startTime,
   type Reading,
 } from '../src/lib/thermal.ts'
 
@@ -68,7 +70,7 @@ test('a single cycle cannot predict the start time', () => {
   assert.equal(rate(cycle, true), null)
   const speed = rate([...cycle, ...cycle.map((r) => row(r[0] + 7200, r[1]!))], true)
   assert.equal(speed, 1)
-  assert.equal(startTime('08:00', 18, 20, speed, new Date(2026, 3, 1, 7))?.minutes, 120)
+  assert.equal(3600 / speed!, 3600)
   assert.equal(
     rate(
       [...cycle, ...cycle].map((r, i) => row(i * 300, 39 - r[1]!, false)),
@@ -102,4 +104,26 @@ test('home counts simultaneous heating once and excludes gaps and cooling', () =
     }),
     { active: 180, measured: 180 },
   )
+})
+
+test('heating per degree counts the rise after the heating stops', () => {
+  const cycle = (t0: number): Reading[] =>
+    Array.from({ length: 61 }, (_, i): Reading => {
+      const m = i * 5
+      const t = m <= 60 ? 20 + m / 120 : Math.min(21, 20.5 + (m - 60) / 60)
+      return [t0 + m * 60, t, 50, 21, 'turbo', m > 0 && m <= 60, 'heating']
+    })
+  assert.equal(heatPerDegree(cycle(0)), null)
+  const seconds = heatPerDegree([...cycle(0), ...cycle(86400)])!
+  assert.ok(Math.abs(seconds - 3600) < 1, String(seconds))
+  const unfinished = cycle(172800).slice(0, 10)
+  assert.equal(heatPerDegree([...cycle(0), ...cycle(86400), ...unfinished]), seconds)
+})
+test('a room well over its target says by how much', () => {
+  const room = { mode: 'regular', tset: '21.5°C', temperature: '23.3°C', outputs: [], season: 'heating' }
+  const text = (change: object) => stateLine({ ...room, ...change } as unknown as Room).text
+  assert.equal(text({}), '2,0° por encima')
+  assert.equal(text({ temperature: '22.1°C' }), 'A temperatura')
+  assert.equal(text({ season: 'cooling' }), 'A temperatura')
+  assert.equal(text({ temperature: '21.0°C' }), 'En espera')
 })

@@ -61,7 +61,8 @@ export function WeatherChart({
         line = {
           name,
           short: 'Exterior',
-          color: 'var(--ink)',
+          color: source.kind === 'observation' ? 'var(--ink)' : 'var(--cool)',
+          dashed: source.kind !== 'observation',
           gapSeconds: source.resolution_seconds * 1.5,
           points: [],
         }

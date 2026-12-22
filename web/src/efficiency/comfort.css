@@ -1,0 +1,255 @@
+.comfort {
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+}
+.comfort p {
+  margin: 7px 0;
+  line-height: 1.55;
+}
+.comfort h3 {
+  font-size: 19px;
+  margin: 0;
+  overflow-wrap: anywhere;
+  letter-spacing: -0.03em;
+}
+.comfort .spread {
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.comfort-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(445px, 100%), 1fr));
+  gap: 16px;
+  align-items: start;
+  margin-top: 16px;
+}
+.comfort-grid article.card {
+  margin: 0;
+  min-width: 0;
+}
+.comfort-grid article:has(details[open]) {
+  grid-column: 1/-1;
+}
+.comfort-period {
+  border-top: 1px solid var(--line);
+  margin-top: 16px;
+  padding-top: 14px;
+}
+.comfort-period h4 {
+  margin: 9px 0 0;
+  font-size: 17px;
+  letter-spacing: -0.02em;
+}
+.comfort-period h4[data-trial='true'] {
+  color: var(--accent-ink);
+}
+.comfort-facts {
+  color: var(--muted);
+  font-size: 13px;
+}
+.comfort-period summary {
+  cursor: pointer;
+  font-weight: 580;
+  padding: 6px 0;
+  width: fit-content;
+}
+.trim-control,
+.trim-key {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin: 14px 0;
+}
+.trim-control label {
+  font-weight: 520;
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.trim-control :is(button, select) {
+  min-height: 42px;
+}
+.trim-control select {
+  background: var(--card);
+  border: 1px solid var(--line);
+  color: var(--ink);
+  border-radius: 8px;
+  padding: 6px;
+  font: inherit;
+}
+.trim-stats {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  font-size: 13px;
+}
+.trim-stats > div {
+  background: var(--soft);
+  border-radius: 10px;
+  padding: 12px;
+}
+.trim-stats b {
+  display: block;
+  font-size: 21px;
+  letter-spacing: -0.03em;
+}
+.trim-note {
+  border-left: 3px solid var(--accent);
+  padding-left: 10px;
+}
+.trim-row {
+  display: grid;
+  grid-template-columns: 48px minmax(0, 1fr) 64px;
+  align-items: center;
+  gap: 7px;
+  margin-top: 6px;
+  font-size: 12px;
+}
+.trim-row > span:last-child {
+  text-align: right;
+}
+.trim-track {
+  display: flex;
+  height: 18px;
+  gap: 1px;
+}
+.trim-track span {
+  flex: 1;
+  display: flex;
+  align-items: end;
+  background: var(--soft);
+}
+.trim-track i,
+.trim-key span:before {
+  display: block;
+  background: var(--eco);
+  width: 100%;
+}
+.trim-track i.excluded,
+.trim-key span:last-child:before {
+  background: var(--accent);
+}
+.trim-key span:before {
+  content: '';
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  margin-right: 5px;
+}
+.trim-key {
+  font-size: 13px;
+}
+@media (max-width: 620px) {
+  .trim-stats {
+    grid-template-columns: 1fr;
+    gap: 4px;
+  }
+  .trim-stats > div {
+    display: flex;
+    align-items: center;
+    padding: 8px;
+    gap: 5px;
+  }
+  .trim-stats b {
+    min-width: 80px;
+    font-size: 16px;
+  }
+  .trim-control select {
+    font-size: 16px;
+  }
+}
+.comfort .info-pair h3 {
+  font-size: 24px;
+  line-height: 1.2;
+}
+.comfort article .info-pair h3 {
+  font-size: 19px;
+}
+.thermal-target {
+  color: var(--muted);
+  font-size: 13px;
+  margin-right: auto;
+}
+.thermal-change {
+  border-radius: 10px;
+  background: var(--accent-soft);
+  padding: 12px 14px;
+  margin-top: 14px;
+}
+.thermal-change h4 {
+  font-size: 17px;
+  color: var(--accent-ink);
+  margin: 0;
+}
+.thermal-change p:last-child {
+  margin-bottom: 0;
+}
+.thermal-links {
+  display: flex;
+  gap: 0 20px;
+  flex-wrap: wrap;
+}
+.thermal-links details[open] {
+  flex: 1 0 100%;
+  min-width: 0;
+}
+.thermal-links details + details summary {
+  color: var(--muted);
+}
+.thermal-detail {
+  padding: 14px;
+  border-radius: 10px;
+  background: var(--soft);
+  font-size: 13px;
+}
+.thermal-stats,
+.thermal-labels,
+.thermal-weather {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+.thermal-stats b {
+  display: block;
+  font-size: 18px;
+}
+.thermal-stats div:last-child,
+.thermal-labels span:last-child {
+  text-align: right;
+}
+.thermal-labels b,
+.thermal-stats div:nth-child(2) {
+  text-align: center;
+}
+.thermal-labels {
+  font-size: 12px;
+}
+.thermal-band {
+  background: var(--eco);
+  border-radius: 10px;
+  overflow: hidden;
+  height: 9px;
+  display: flex;
+  justify-content: space-between;
+  margin: 12px 0 6px;
+}
+.thermal-band i:first-child {
+  background: var(--cool);
+}
+.thermal-band i:last-child {
+  background: var(--turbo);
+}
+.thermal-weather {
+  grid-template-columns: 1fr 1fr;
+  margin: 8px 0;
+}
+.thermal-weather div {
+  padding: 10px;
+  background: var(--card);
+  border-radius: 8px;
+}
+.thermal-weather span {
+  display: block;
+}

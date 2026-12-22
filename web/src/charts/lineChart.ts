@@ -1,6 +1,7 @@
 import { mergeIntervals } from '../lib/intervals.ts'
 import type { MetricPoint, MetricsResponse } from '../api/types.ts'
 import { esc } from '../lib/esc.ts'
+import { fromTarget, offsetText } from '../lib/format.ts'
 import { isPresent } from '../lib/guards.ts'
 import { iconHtml } from '../lib/iconPaths.ts'
 
@@ -11,6 +12,8 @@ export interface ChartSeries {
   hidden?: boolean
   step?: boolean
   dashed?: boolean
+  /** shades the area under the line */
+  fill?: string
   noLegend?: boolean
   twins?: ChartSeries[]
   twinOf?: ChartSeries
@@ -35,6 +38,8 @@ export interface LineChartArgs {
   yUnit?: string
   lanes?: boolean
   bands?: [number, number][]
+  /** lowest and highest value to fit, so charts side by side share one scale */
+  domain?: readonly [number, number]
   timeRange?: [number, number]
   emptyMessage?: string
   /** charts with the same key share the hover cursor; they need the same timeRange */
@@ -103,6 +108,7 @@ export function lineChart({
   yUnit = '',
   lanes = false,
   bands = [],
+  domain,
   timeRange,
   emptyMessage,
   sync,
@@ -152,7 +158,7 @@ export function lineChart({
       ;(s.twins || []).forEach((t) => {
         t.hidden = s.hidden
       })
-      lineChart({ svg, legend: legendEl, series, hours, yUnit, lanes, bands, timeRange, emptyMessage, sync, readout, label, showTime, axis, laneNames, floating })
+      lineChart({ svg, legend: legendEl, series, hours, yUnit, lanes, bands, domain, timeRange, emptyMessage, sync, readout, label, showTime, axis, laneNames, floating })
     }
   }
   if (series.length && !visible.length && !lanes) {
@@ -186,8 +192,8 @@ export function lineChart({
     lo = Math.floor(minimum - 0.5)
     hi = Math.ceil(maximum + 0.5)
   } else {
-    lo = minimum
-    hi = maximum
+    lo = domain?.[0] ?? minimum
+    hi = domain?.[1] ?? maximum
     const pad = Math.max(0.4, (hi - lo) * 0.15)
     lo = Math.floor((lo - pad) * 2) / 2
     hi = Math.ceil((hi + pad) * 2) / 2
@@ -236,7 +242,7 @@ export function lineChart({
     svg.innerHTML = ''
     svg.style.height = '0px'
     svg.style.display = 'none'
-    legendEl.innerHTML = `<div class="chart-empty">${iconHtml('power', 'mini')} Ninguna zona ha calentado en este periodo.</div>`
+    legendEl.innerHTML = `<div class="chart-empty">${iconHtml('power', 'mini')} Sin actividad de calefacción en este periodo.</div>`
     return
   }
   svg.style.display = ''
@@ -276,7 +282,9 @@ export function lineChart({
       last: number | null = null,
       hd = '',
       hlast: number | null = null
-    const heating = s.heat ? heatTimeline(s.heat, 300) : null
+    // bands already shade the heating of a single room
+    const heating = s.heat && !bands.length ? heatTimeline(s.heat, 300) : null
+    if (s.fill) lines += `<path d="${areaUnder(s.points, seriesGap, x, y, H - P.b)}" fill="${s.fill}"/>`
     for (const [ts, v] of s.points) {
       if (v === null || v === undefined) {
         last = null
@@ -428,31 +436,16 @@ export function lineChart({
           !live && v >= lo && v <= hi ? `<circle class="dotc" cx="${px}" cy="${y(v)}" r="4.5" fill="${s.color}"/>` : [],
         )
         .join('')
-      // in half degrees: the sensors are good to about ±1 °C, so tenths would be false precision
-      const delta = (v: number, target: number) => {
-        const d = Math.round((v - target) * 2) / 2
-        return d === 0
-          ? 'en objetivo'
-          : `${Math.abs(d).toFixed(1).replace('.', ',')}° por ${d > 0 ? 'encima' : 'debajo'}`
-      }
       const anyLive = rows.some((r) => r.live)
-      if (!floating && tip.closest('.chart-tip')) {
-        tip.innerHTML = rows
-          .map(
-            ({ s, v }) =>
-              `<div class="rd-row"><i style="--c:${s.color}"></i><span>${esc(s.short ?? s.name)}</span><b>${fmtV(v)}</b><em></em></div>`,
-          )
-          .join('')
-        return
-      }
-      if (floating) {
+      if (floating || tip.closest('.chart-tip')) {
         // one line per room: temperature, its target and whether its valve is open
         tip.innerHTML =
-          `<div class="rd-head">${inside ? fmtT(t) : 'Ahora'}</div>` +
+          (floating ? `<div class="rd-head">${inside ? fmtT(t) : 'Ahora'}</div>` : '') +
           rows
             .map(({ s, v, target }) => {
               const heating = s.heat?.some((h) => (valueAt({ ...s, step: true, points: h, gapSeconds: 300 }, t) ?? 0) >= 0.5)
-              return `<div class="rd-row"><i style="--c:${s.color}"></i><span>${esc(s.short ?? s.name)}${heating ? `<span class="rd-heat" title="Calentando">${iconHtml('flame')}</span>` : ''}</span><b>${fmtV(v)}</b><em${target === null ? ' title="Sin objetivo guardado en este momento"' : ''}>${target === null ? '/ —' : `/ ${fmtV(target).replace(' °C', '')}`}</em></div>`
+              const goal = target !== null ? `/ ${fmtV(target).replace(' °C', '')}` : floating || s.twins ? '/ —' : ''
+              return `<div class="rd-row"><i style="--c:${s.color}"></i><span>${esc(s.short ?? s.name)}${heating ? `<span class="rd-heat" title="Calentando">${iconHtml('flame')}</span>` : ''}</span><b>${fmtV(v)}</b><em${goal === '/ —' ? ' title="Sin objetivo guardado en este momento"' : ''}>${goal}</em></div>`
             })
             .join('')
         return
@@ -464,7 +457,7 @@ export function lineChart({
           ? rows
               .map(
                 ({ s, v, target }) =>
-                  `<span><i style="--c:${s.color}"></i>${esc(s.short ?? s.name)} <b>${fmtV(v)}</b>${target === null ? (s.note && !inside ? `<em>${esc(s.note)}</em>` : '') : `<em>obj. ${fmtV(target).replace(' °C', '')} · ${delta(v, target)}</em>`}</span>`,
+                  `<span><i style="--c:${s.color}"></i>${esc(s.short ?? s.name)} <b>${fmtV(v)}</b>${target === null ? (s.note && !inside ? `<em>${esc(s.note)}</em>` : '') : `<em>obj. ${fmtV(target).replace(' °C', '')} · ${offsetText(fromTarget(v, target))}</em>`}</span>`,
               )
               .join('') + (inside || anyLive ? '' : stale)
           : '<span class="muted">sin dato</span>') +
@@ -492,6 +485,28 @@ export function lineChart({
     ? `<span class="chart-note">Solo hay datos desde las ${sinceTxt}${new Date(first * 1000).toLocaleDateString() !== new Date(now * 1000).toLocaleDateString() ? ' del ' + new Date(first * 1000).toLocaleDateString('es-ES', { day: 'numeric', month: 'short' }) : ''}</span>`
     : ''
   renderLegend(note)
+}
+
+/** The area between a step line and the base of the plot, one closed shape per stretch without gaps. */
+function areaUnder(
+  points: MetricPoint[],
+  gap: number,
+  x: (t: number) => number,
+  y: (v: number) => number,
+  base: number,
+): string {
+  let d = '',
+    last: number | null = null
+  for (const [ts, v] of points) {
+    if (last !== null && (v === null || ts - last > gap)) {
+      d += `V${base}Z`
+      last = null
+    }
+    if (v === null) continue
+    d += last === null ? `M${x(ts).toFixed(1)},${base}V${y(v).toFixed(1)}` : `H${x(ts).toFixed(1)}V${y(v).toFixed(1)}`
+    last = ts
+  }
+  return last === null ? d : d + `V${base}Z`
 }
 
 /** Whether any of the on/off series is on at ts; ts must not decrease between calls. */

@@ -184,6 +184,7 @@ pub fn router(app: AppState) -> Router {
         .route("/api/weather/locations", get(weather_locations))
         .route("/api/weather/stations", post(weather_stations))
         .route("/api/weather/history", get(weather_history))
+        .route("/api/weather/forecast", get(weather_forecast))
         .route("/api/weather/recover", post(weather_recover))
         .route("/api/backups", get(backups_list).post(backup_create))
         .route("/api/backups/:name", get(backup_get).delete(backup_delete))
@@ -748,6 +749,18 @@ async fn weather_stations(
     Ok(Json(
         serde_json::to_value(stations).map_err(anyhow::Error::from)?,
     ))
+}
+
+async fn weather_forecast(State(app): State<AppState>) -> ApiResult {
+    let settings = app.weather.view().settings;
+    let Some(selection) = settings.selection.filter(|_| settings.enabled) else {
+        return Ok(Json(json!([])));
+    };
+    let hours = crate::weather::open_meteo::OpenMeteo::new(app.weather.client.clone())
+        .outlook(&selection)
+        .await
+        .map_err(anyhow::Error::from)?;
+    Ok(Json(json!(hours)))
 }
 
 async fn weather_history(

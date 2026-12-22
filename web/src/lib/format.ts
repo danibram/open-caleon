@@ -19,6 +19,13 @@ export function fmtC(v: number | null | undefined): string {
   return v === null || v === undefined ? '--' : v.toFixed(1).replace('.', ',')
 }
 
+/** How far a reading is from its target, in half degrees: the sensors are good to about ±1 °C, so
+ *  tenths would be false precision. */
+export const fromTarget = (v: number, target: number) => Math.round((v - target) * 2) / 2
+
+export const offsetText = (d: number) =>
+  d === 0 ? 'en objetivo' : `${fmtC(Math.abs(d))}° por ${d > 0 ? 'encima' : 'debajo'}`
+
 export function num(s: string | undefined | null): number | null {
   const m = /-?\d+(?:[.,]\d+)?/.exec(s || '')
   return m ? parseFloat(m[0].replace(',', '.')) : null
