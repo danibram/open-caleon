@@ -1,8 +1,24 @@
 const cacheName = 'CACHE_VERSION'
 const files = 'BUILD_ASSETS'
 self.addEventListener('install', (event) => {
-  event.waitUntil(caches.open(cacheName).then((cache) => cache.addAll(files)))
+  event.waitUntil(
+    (async () => {
+      const cache = await caches.open(cacheName)
+      await cache.addAll(files)
+      if (await downloadsThePage()) await self.skipWaiting()
+    })(),
+  )
 })
+// In builds before 0.1.7 the cached page had no HTML type, so browsers downloaded it. That worker stays in
+// charge while any old tab is open, and the page never loads: replace it without waiting.
+async function downloadsThePage() {
+  for (const key of await caches.keys()) {
+    if (!key.startsWith('opencaleon-') || key === cacheName) continue
+    const page = await (await caches.open(key)).match('/index.html')
+    if (page && !page.headers.get('content-type')?.startsWith('text/html')) return true
+  }
+  return false
+}
 self.addEventListener('activate', (event) => {
   event.waitUntil(
     (async () => {
